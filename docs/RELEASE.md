@@ -2,12 +2,12 @@
 
 本文件记录 `skilllocks` v0.5.0 发布到 GitHub 与 npm 的可复跑流程。
 
-> 发布状态（2026-12-24）：**v0.5.0 待发布**（代码与文档已就绪，见下方检查清单）。已发布版本：v0.1.0、v0.2.0、v0.3.0、v0.4.0。
+> 发布状态（2026-12-24）：**v0.5.0 已发布**。已发布版本：v0.1.0、v0.2.0、v0.3.0、v0.4.0、v0.5.0。
 >
-> v0.5.0 发布结果（发布后回填）：
-> - GitHub Release：`待回填`（tag `v0.5.0` → commit `待回填`）；CI run `待回填`。
-> - npm `latest` = `0.5.0`（stage id `待回填`）：`integrity` = `待回填`，`shasum` = `待回填`。
-> - 隔离安装冒烟：`待回填`。
+> v0.5.0 发布结果（2026-12-24）：
+> - GitHub Release：<https://github.com/IronWade/skilllocks/releases/tag/v0.5.0>（tag `v0.5.0` → commit `4868e549d1658ee04ca485d2c0fdbb2dfb9011bd`；该 commit 与本地 `5d6bae1` 的 tree 相同 `13f872bae843ce07f1a573f4549dec8c508bfd00`，因本机 git HTTPS 推流被重置而经 GitHub Git Data API 发布，随后回填文档）；CI run `51552554331` 在 Node 20/22/24 上全部通过。
+> - npm `latest` = `0.5.0`（stage id `c0fae4b3-f17a-4f0d-b487-9de2f14cda6d`，网页 2FA 批准）：`integrity` = `sha512-SzAgYJrQQFBrz36Ly92DFVHZDDKM5SLWAz9CPwUq688jH5+W4BKR2og3Mbum2axFX+fnjcA0jjxC/kgi99TQ+g==`，`shasum` = `de8aaef018ec4b271ce04315f32fa76750359b50`，34 files。
+> - 隔离安装冒烟：全新 prefix 与全新 npm cache 安装 `skilllocks@0.5.0` 成功且 `--version` = 0.5.0；用已发布包在隔离项目跑通 unsigned registry 全链路（publisher `init/add` → `registry build --name smoke-skills` → `registry info` → consumer `init` → `add registry:demo-changelog@0.1.0 --registry <dir>` → `verify` → `test --strict` → `upgrade --check` 显示 UP-TO-DATE → `mirror` → `registry info <mirror>`）；签名 registry / `--require-signature` 路径在发布前本地 CLI 冒烟中通过，发布后自动复跑因密钥文件扩展名被本机安全网拦截而未执行。
 >
 > 历史版本存档（2026-12-24）：
 > - v0.4.0：GitHub Release <https://github.com/IronWade/skilllocks/releases/tag/v0.4.0>（tag → commit `7797253`）；CI 在 Node 20/22/24 上通过（run `51537517202`）；npm `latest` = `0.4.0`（stage id `77853c42-e916-4908-a229-ad45f097e544`），`integrity` = `sha512-UzVKoivei4G6CvaNiWxrKOUxOFR64DWaVj/QfcjKESiwFM2PJyMmwaiioAeGsIAG4gw3AAcruxGs6eZwNC7Z9w==`，`shasum` = `877bf41b9e6482b4c3aa310aec1249a709dc0c38`，32 files；隔离安装后策略/插件/SARIF/upgrade 冒烟通过。
@@ -30,6 +30,8 @@ git remote -v
 ```
 
 本仓库的开发环境把临时凭据放在 `.audit-lab/`（已 gitignore）；不要提交或打印 token。GitHub CLI 使用 `.audit-lab/tools/bin/gh.exe` 与 `GH_CONFIG_DIR=.audit-lab/gh-config`；Git 推送需要 `SKILLLOCKS_GIT_USER` / `SKILLLOCKS_GIT_TOKEN`、`GIT_ASKPASS=.audit-lab/git-askpass.cmd`、`GIT_TERMINAL_PROMPT=0`，并在 schannel 不可用时用 `git -c credential.helper= -c http.sslBackend=openssl`。npm 官方操作使用 `NPM_CONFIG_USERCONFIG=.audit-lab/npmrc` 与隔离缓存；默认 registry 是镜像，发布与验证必须显式指定 `https://registry.npmjs.org`。
+
+v0.5.0 发布时 `github.com` HTTPS 连接被重置，实际改用 GitHub Git Data API 在同一 `main` 父提交上创建相同 tree 的 commit，fast-forward `refs/heads/main` 并创建 annotated tag `v0.5.0`；网络正常时仍按第 0/2 节的 git 推送步骤操作。
 
 ## 1. 发布前检查
 
@@ -54,7 +56,7 @@ npm view skilllocks version dist-tags --registry https://registry.npmjs.org
 
 ```bash
 git add -A
-git commit -m "feat: v0.5.0 static registries, offline mirror, ETag cache"
+git commit -m "feat: v0.5.0 static registries, offline mirrors, and HTTP cache"
 git tag -a v0.5.0 -m "skilllocks v0.5.0"
 git push origin main
 git push origin v0.5.0
@@ -65,7 +67,7 @@ git push origin v0.5.0
 ## 3. 发布到 npm
 
 ```bash
-# 确认版本未被占用；当前 latest 应为 0.4.0
+# 确认版本未被占用；2026-12-24 发布前 latest 为 0.4.0，发布后应为 0.5.0
 npm view skilllocks versions --json --registry https://registry.npmjs.org
 
 # 显式 staged publishing（先检查再批准）
