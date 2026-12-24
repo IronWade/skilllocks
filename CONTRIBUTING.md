@@ -14,7 +14,7 @@
 git clone <your-fork-url>
 cd skilllocks
 node --version        # >= 20
-npm test              # 9 个端到端用例，无第三方依赖
+npm test              # 14 个端到端用例，无第三方依赖（受限沙箱可能自动跳过本地 git clone 传输用例）
 node bin/skilllocks.js --help
 ```
 
@@ -32,7 +32,7 @@ node bin/skilllocks.js --help
 
 - 每条 `high`/`medium` 规则必须同时有 **positive fixture**（确实应报）与 **benign fixture**（不应报）的测试。
 - 不要用「直接删规则」解决误报；先写明误报上下文与语义边界。上下文豁免必须尽量窄（同句、有限窗口、有明确引导词），不允许整文件或整规则静默跳过。
-- 不要为了迁就某个热门仓库的文档而把真实的 `curl | sh`、凭据外发等模式降级；这类发现应由 allowlist/baseline 机制处理（尚未实现，见 roadmap）。
+- 不要为了迁就某个热门仓库的文档而把真实的 `curl | sh`、凭据外发等模式降级；这类发现应由逐条复核后的 `skilllocks allow` 机制处理（v0.2 已提供，绑定精确片段与 integrity，升级不继承）。
 - 修改后请用 `docs/AUDIT-REPORT.md` 中的真实样本重新跑一次，并在 PR 描述中贴出前后数字。
 
 ## 代码风格

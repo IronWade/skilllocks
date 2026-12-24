@@ -1,0 +1,111 @@
+import path from 'node:path';
+import { skillsDir } from './lock.js';
+import { buildLockEntry, materializeSource, validatePayload } from './skill.js';
+import { verifySkillDir } from './verify.js';
+import { applyAllowlist, auditSkill, diffAudit, summarize } from './audit.js';
+import { computeTreeDiff } from './diff.js';
+
+function materializeLockedSource(root, entry) {
+  const source = entry.source;
+  if (!source || typeof source !== 'object') {
+    throw new Error('lock entry has no source information');
+  }
+  if (source.type === 'git') {
+    if (!source.url) throw new Error('git source is missing its URL');
+    return materializeSource(root, source.url, {
+      path: source.path && source.path !== '.' ? source.path : undefined,
+      ref: source.ref,
+    });
+  }
+  if (source.type === 'local') {
+    if (!source.path) throw new Error('local source is missing its path');
+    return materializeSource(root, source.path);
+  }
+  throw new Error(`unsupported source type "${source.type}" for upgrade`);
+}
+
+/**
+ * Fetch the upstream candidate and compute its diff + audit delta without
+ * touching skills/<name> or the lockfile. The caller must call cleanup().
+ */
+export function prepareUpgrade(root, name, entry, opts = {}) {
+  const installedDir = path.join(skillsDir(root), name);
+  const installedProblems = verifySkillDir(installedDir, entry);
+  if (installedProblems.length > 0) {
+    const details = installedProblems
+      .map((p) => `${p.type}${p.file ? `: ${p.file}` : ''}`)
+      .join(', ');
+    return {
+      name,
+      ok: false,
+      error: `installed skill has local modifications or is incomplete (${details}); resolve them before upgrading`,
+      updateAvailable: false,
+      blocking: [],
+      diff: null,
+      audit: null,
+    };
+  }
+
+  const beforeRaw = auditSkill(name, installedDir);
+  const beforeAllowed = applyAllowlist(beforeRaw, entry);
+  const beforeCounts = summarize(beforeAllowed.findings);
+
+  let materialized = null;
+  try {
+    materialized = materializeLockedSource(root, entry);
+    validatePayload(materialized.dir);
+    const { entry: candidateEntry } = buildLockEntry(materialized.dir, materialized.source);
+
+    const diff = computeTreeDiff(installedDir, materialized.dir, entry.files, candidateEntry.files);
+    const candidateRaw = auditSkill(name, materialized.dir);
+    const candidateAllowed = applyAllowlist(candidateRaw, candidateEntry);
+    const afterCounts = summarize(candidateAllowed.findings);
+    const delta = diffAudit(beforeAllowed.findings, candidateAllowed.findings);
+    const blocking = delta.added.filter(
+      (f) => f.severity === 'high' || (opts.strict && f.severity === 'medium')
+    );
+    const git = entry.source?.type === 'git' && candidateEntry.source?.type === 'git';
+    const sourceChanged =
+      git && entry.source.url === candidateEntry.source.url
+        ? entry.source.commit !== candidateEntry.source.commit
+        : false;
+    const updateAvailable = candidateEntry.integrity !== entry.integrity || sourceChanged;
+
+    return {
+      name,
+      ok: true,
+      error: null,
+      updateAvailable,
+      candidateEntry,
+      candidateDir: materialized.dir,
+      cleanup: materialized.cleanup,
+      diff,
+      blocking,
+      audit: {
+        before: {
+          counts: beforeCounts,
+          allowedCount: beforeAllowed.allowed.length,
+        },
+        after: {
+          counts: afterCounts,
+          allowedCount: candidateAllowed.allowed.length,
+        },
+        added: delta.added,
+        resolved: delta.resolved,
+        unchanged: delta.unchanged,
+        blocking,
+      },
+    };
+  } catch (err) {
+    if (materialized) materialized.cleanup();
+    return {
+      name,
+      ok: false,
+      error: err.message,
+      updateAvailable: false,
+      blocking: [],
+      diff: null,
+      audit: null,
+    };
+  }
+}

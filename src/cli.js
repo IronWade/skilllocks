@@ -17,19 +17,26 @@ import {
 import {
   assertValidName,
   buildLockEntry,
-  copyTree,
   materializeSource,
   readSkillMeta,
   validatePayload,
 } from './lib/skill.js';
-import { auditSkill, summarize } from './lib/audit.js';
+import { applyAllowlist, auditSkill, buildAllowEntry, summarize } from './lib/audit.js';
 import { verifyLock, verifySkillDir } from './lib/verify.js';
+import {
+  ensureSnapshotForCurrent,
+  loadHistory,
+  recordSnapshot,
+  rollbackSkill,
+  swapSkillDir,
+} from './lib/history.js';
+import { prepareUpgrade } from './lib/upgrade.js';
 
 const VERSION = JSON.parse(
   fs.readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')
 ).version;
 
-const VALUE_FLAGS = new Set(['path', 'name', 'ref', 'cwd', 'timeout']);
+const VALUE_FLAGS = new Set(['path', 'name', 'ref', 'cwd', 'timeout', 'reason', 'to']);
 
 function parseArgs(argv) {
   const positional = [];
@@ -70,6 +77,11 @@ Usage:
   skilllocks list
   skilllocks verify [--json]
   skilllocks audit [name...] [--strict] [--json]
+  skilllocks allow <skill> <rule> <file:line> --reason <why>
+  skilllocks allow --list [name...] [--json]
+  skilllocks upgrade [name...] [--check | --apply --yes] [--strict] [--accept-risk] [--json]
+  skilllocks history [name...] [--json]
+  skilllocks rollback <name> [--to <snapshot>] [--json]
   skilllocks test [name...] [--strict] [--timeout <ms>]
 
 Global options:
@@ -80,7 +92,7 @@ Global options:
 Files:
   skills.lock.json        lockfile: version, source, integrity, per-file hashes
   skills/<name>/          installed skill packages
-  .skilllocks/             staging / future version history
+  .skilllocks/             staging, snapshots and rollback history
 
 Commands:
   init      create skills.lock.json and skills/
@@ -88,6 +100,10 @@ Commands:
   list      list locked skills
   verify    fail if any locked file is missing, modified, extra, or unlocked
   audit     heuristic scan for prompt injection, exfiltration, dangerous commands, secrets
+  allow     acknowledge one specific audit finding, bound to the locked hash
+  upgrade   check for upstream changes, show diff + audit delta, optionally apply
+  history   list recorded snapshots for locked skills
+  rollback  restore a clean previous snapshot (default: the one before current)
   test      run verify + frontmatter checks + audit + optional evals/run.{mjs,js,cjs}`;
 }
 
@@ -152,27 +168,36 @@ function cmdAdd(root, positional, flags) {
     }
     validatePayload(materialized.dir);
 
-    const stageRoot = path.join(stateDir(root), `staging-${process.pid}-${Date.now()}`);
-    const stage = path.join(stageRoot, name);
-    try {
-      copyTree(materialized.dir, stage);
-      validatePayload(stage);
-      fs.mkdirSync(skillsDir(root), { recursive: true });
-      if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.renameSync(stage, target);
-    } finally {
-      fs.rmSync(stageRoot, { recursive: true, force: true });
+    const oldEntry = lock.skills[name] || null;
+    const hadExisting = fs.existsSync(target);
+    let priorSnapshot = null;
+    if (hadExisting && oldEntry) {
+      const oldProblems = verifySkillDir(target, oldEntry);
+      if (oldProblems.length === 0) {
+        priorSnapshot = ensureSnapshotForCurrent(root, name, oldEntry, target, 'pre-replace');
+      } else {
+        const details = oldProblems
+          .map((p) => `${p.type}${p.file ? `: ${p.file}` : ''}`)
+          .join(', ');
+        console.warn(
+          `warning: "${name}" has local modifications or is incomplete (${details}); --force will overwrite it and these changes are not saved to history`
+        );
+      }
     }
 
-    const { entry } = buildLockEntry(target, materialized.source);
+    const { entry } = buildLockEntry(materialized.dir, materialized.source);
+    swapSkillDir(root, name, materialized.dir);
     lock.skills[name] = entry;
     if (!lockExisted) fs.mkdirSync(skillsDir(root), { recursive: true });
     saveLock(root, lock);
+    recordSnapshot(root, name, entry, target, hadExisting ? 'replace' : 'add');
     console.log(
       `added ${name}@${entry.version} (${Object.keys(entry.files).length} files, ${entry.integrity.slice(0, 19)}…)`
     );
     console.log(`  source: ${sourceLabel(materialized.source)}`);
+    if (priorSnapshot) {
+      console.log(`  previous state saved as ${priorSnapshot.id} (rollback: skilllocks rollback ${name} --to ${priorSnapshot.id})`);
+    }
     return 0;
   } finally {
     materialized.cleanup();
@@ -233,27 +258,43 @@ function cmdAudit(root, positional, flags) {
   for (const name of names) {
     if (!(name in lock.skills)) throw new Error(`unknown skill: ${name}`);
   }
-  const all = [];
+  const findings = [];
+  const allowed = [];
   for (const name of names) {
     const dir = path.join(skillsDir(root), name);
-    all.push(...auditSkill(name, dir));
+    const result = applyAllowlist(auditSkill(name, dir), lock.skills[name]);
+    findings.push(...result.findings);
+    allowed.push(...result.allowed);
   }
-  const counts = summarize(all);
+  const counts = summarize(findings);
+  const fail = counts.high > 0 || (flags.strict && counts.medium > 0);
   if (flags.json) {
-    console.log(JSON.stringify({ ok: counts.high === 0 && (!flags.strict || counts.medium === 0), counts, findings: all }, null, 2));
+    console.log(
+      JSON.stringify({ ok: !fail, counts, findings, allowedCount: allowed.length, allowed }, null, 2)
+    );
   } else {
-    for (const f of all) {
+    for (const f of findings) {
       const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '-';
       console.log(`${f.severity.toUpperCase().padEnd(6)} ${f.skill} ${loc} [${f.rule}] ${f.message}`);
       if (f.snippet) console.log(`       ${f.snippet}`);
     }
-    if (all.length) console.log('');
+    if (findings.length) console.log('');
+    if (allowed.length) {
+      console.log(`allowed: ${allowed.length} finding(s) acknowledged in ${LOCKFILE}`);
+      for (const f of allowed) {
+        const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '-';
+        console.log(
+          `  ALLOWED ${f.skill} ${loc} [${f.rule}] — ${f.allowedBy.reason} (locked ${String(f.allowedBy.skillIntegrity).slice(0, 19)}…)`
+        );
+      }
+      console.log('');
+    }
     console.log(
-      `audit: ${counts.high} high, ${counts.medium} medium, ${counts.low} low, ${counts.info} info`
+      `audit: ${counts.high} high, ${counts.medium} medium, ${counts.low} low, ${counts.info} info` +
+        (allowed.length ? ` (+${allowed.length} allowed)` : '')
     );
-    if (counts.high === 0 && counts.medium === 0) console.log('no findings');
+    if (findings.length === 0) console.log('no unallowed findings');
   }
-  const fail = counts.high > 0 || (flags.strict && counts.medium > 0);
   return fail ? 1 : 0;
 }
 
@@ -286,12 +327,12 @@ function evaluateSkill(root, name, entry, flags) {
   }
   add(metaProblems.length === 0, 'SKILL.md frontmatter', metaProblems);
 
-  const findings = auditSkill(name, dir);
+  const { findings, allowed } = applyAllowlist(auditSkill(name, dir), entry);
   const counts = summarize(findings);
   const auditFails = counts.high > 0 || (flags.strict && counts.medium > 0);
   add(
     !auditFails,
-    `audit (${counts.high} high, ${counts.medium} medium)`,
+    `audit (${counts.high} high, ${counts.medium} medium${allowed.length ? `, ${allowed.length} allowed` : ''})`,
     findings
       .filter((f) => f.severity === 'high' || (flags.strict && f.severity === 'medium'))
       .map((f) => `${f.rule}${f.file ? ` ${f.file}:${f.line || ''}` : ''} — ${f.message}`)
@@ -347,6 +388,330 @@ function cmdTest(root, positional, flags) {
   return failed ? 1 : 0;
 }
 
+function parseLocation(value) {
+  const text = String(value || '');
+  const idx = text.lastIndexOf(':');
+  if (idx <= 0) throw new Error(`invalid finding location "${value}"; expected <file>:<line>`);
+  const file = text.slice(0, idx).replace(/\\/g, '/');
+  const line = Number(text.slice(idx + 1));
+  if (!Number.isInteger(line) || line < 1) {
+    throw new Error(`invalid finding location "${value}"; line must be a positive integer`);
+  }
+  return { file, line };
+}
+
+function cmdAllow(root, positional, flags) {
+  const lock = loadLock(root);
+  if (flags.list) {
+    const names = positional.length ? positional : Object.keys(lock.skills).sort();
+    if (names.length === 0) {
+      console.log('no skills locked; run `skilllocks add <source>` first');
+      return 0;
+    }
+    for (const name of names) {
+      if (!(name in lock.skills)) throw new Error(`unknown skill: ${name}`);
+    }
+    const skills = names.map((name) => ({
+      name,
+      auditAllow: Array.isArray(lock.skills[name].auditAllow) ? lock.skills[name].auditAllow : [],
+    }));
+    if (flags.json) {
+      console.log(JSON.stringify({ skills }, null, 2));
+      return 0;
+    }
+    let count = 0;
+    for (const s of skills) {
+      for (const a of s.auditAllow) {
+        count++;
+        console.log(
+          `${s.name}  ${a.rule}  ${a.file}:${a.line}  ${a.reason}  [${String(a.snippetHash).slice(0, 24)}…, locked ${String(a.skillIntegrity).slice(0, 19)}…]`
+        );
+      }
+    }
+    if (count === 0) console.log('no audit allows recorded');
+    else console.log(`\n${count} allow entr${count === 1 ? 'y' : 'ies'} recorded`);
+    return 0;
+  }
+
+  const [name, rule, location] = positional;
+  const reason = typeof flags.reason === 'string' ? flags.reason.trim() : '';
+  if (!name || !rule || !location || positional.length !== 3) {
+    throw new Error(
+      'usage: skilllocks allow <skill> <rule> <file:line> --reason <why>\n       skilllocks allow --list [name...] [--json]'
+    );
+  }
+  if (!reason) throw new Error('--reason is required when allowing an audit finding');
+  if (!(name in lock.skills)) throw new Error(`unknown skill: ${name}`);
+  const entry = lock.skills[name];
+  const dir = path.join(skillsDir(root), name);
+  const problems = verifySkillDir(dir, entry);
+  if (problems.length > 0) {
+    const details = problems.map((p) => `${p.type}${p.file ? `: ${p.file}` : ''}`).join(', ');
+    throw new Error(`cannot allow findings while "${name}" does not verify (${details})`);
+  }
+  const { file, line } = parseLocation(location);
+  const raw = auditSkill(name, dir);
+  const finding = raw.find((f) => f.rule === rule && f.file === file && f.line === line && f.snippet != null);
+  if (!finding) {
+    throw new Error(
+      `no finding matching ${rule} at ${file}:${line} in "${name}"; run \`skilllocks audit ${name}\` to see current findings`
+    );
+  }
+  const candidate = buildAllowEntry(finding, entry.integrity, reason);
+  const existing = Array.isArray(entry.auditAllow) ? entry.auditAllow : [];
+  const already = existing.some(
+    (a) =>
+      a &&
+      a.rule === candidate.rule &&
+      a.file === candidate.file &&
+      a.line === candidate.line &&
+      a.snippetHash === candidate.snippetHash &&
+      a.skillIntegrity === candidate.skillIntegrity
+  );
+  if (already) {
+    console.log(`already allowed: ${name} ${rule} at ${file}:${line}`);
+    return 0;
+  }
+  entry.auditAllow = [...existing, candidate];
+  saveLock(root, lock);
+  ensureSnapshotForCurrent(root, name, entry, dir, 'allow');
+  console.log(`allowed ${rule} at ${name} ${file}:${line}`);
+  console.log(`  reason: ${reason}`);
+  console.log(
+    `  bound to locked integrity ${entry.integrity.slice(0, 19)}… and exact snippet; re-review after any upgrade`
+  );
+  return 0;
+}
+
+function cmdHistory(root, positional, flags) {
+  const lock = loadLock(root);
+  const names = positional.length ? positional : Object.keys(lock.skills).sort();
+  if (names.length === 0) {
+    console.log('no skills locked; run `skilllocks add <source>` first');
+    return 0;
+  }
+  for (const name of names) {
+    if (!(name in lock.skills)) throw new Error(`unknown skill: ${name}`);
+  }
+  const skills = names.map((name) => {
+    const doc = loadHistory(root, name);
+    return {
+      name,
+      cursor: doc.cursor,
+      snapshots: doc.snapshots.map((s, i) => ({ ...s, current: i === doc.cursor })),
+    };
+  });
+  if (flags.json) {
+    console.log(JSON.stringify({ skills }, null, 2));
+    return 0;
+  }
+  for (const s of skills) {
+    if (s.snapshots.length === 0) {
+      console.log(`${s.name}: no history recorded (installed before v0.2 or externally managed)`);
+      continue;
+    }
+    console.log(`${s.name} (${s.snapshots.length} snapshot${s.snapshots.length === 1 ? '' : 's'}, current ${s.snapshots[s.cursor]?.id})`);
+    for (const snap of s.snapshots) {
+      const commit = snap.entry?.source?.commit
+        ? ` commit ${String(snap.entry.source.commit).slice(0, 7)}`
+        : '';
+      console.log(
+        `  ${snap.current ? '*' : ' '} ${snap.id}  ${snap.at}  ${String(snap.action).padEnd(11)} ${snap.entry?.version || '0.0.0'}${commit}  ${String(snap.entry?.integrity || '').slice(0, 19)}…`
+      );
+    }
+  }
+  return 0;
+}
+
+const UPGRADE_LABELS = {
+  'up-to-date': 'UP-TO-DATE',
+  'update-available': 'UPDATE AVAILABLE',
+  updated: 'UPDATED',
+  blocked: 'BLOCKED',
+  error: 'ERROR',
+};
+
+function printUpgradeResult(r) {
+  let head = `${UPGRADE_LABELS[r.status] || r.status} ${r.name}`;
+  if (r.status === 'error') {
+    console.log(`${head} — ${r.error}`);
+    return;
+  }
+  if (r.newEntry && ['update-available', 'blocked', 'updated'].includes(r.status)) {
+    head += ` ${r.version} -> ${r.newEntry.version}`;
+  } else {
+    head += ` ${r.version}`;
+  }
+  console.log(head);
+  if (r.status === 'up-to-date') return;
+  if (r.audit) {
+    const b = r.audit.before;
+    const a = r.audit.after;
+    console.log(
+      `  audit: ${b.counts.high} high/${b.counts.medium} medium -> ${a.counts.high} high/${a.counts.medium} medium (+${r.audit.added.length} new, ${r.audit.resolved.length} resolved)`
+    );
+  }
+  if (r.diff) {
+    const sum = r.diff.summary;
+    console.log(`  files: +${sum.added} ~${sum.modified} -${sum.removed}`);
+    for (const f of r.diff.files) {
+      const sym = { added: 'A', modified: 'M', removed: 'D' }[f.status];
+      let stat;
+      if (f.binary) stat = ' (binary)';
+      else if (f.linesAdded == null) stat = ' (line diff skipped)';
+      else stat = ` (+${f.linesAdded} -${f.linesRemoved})`;
+      const trunc = f.truncated ? ' (diff truncated)' : '';
+      const note = f.note ? ` (${f.note})` : '';
+      console.log(`  ${sym} ${f.path}${stat}${trunc}${note}`);
+      for (const h of f.hunks || []) {
+        console.log(`      @@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`);
+        for (const line of h.lines) console.log(`      ${line}`);
+      }
+    }
+  }
+  if (r.audit) {
+    for (const f of r.audit.added) {
+      const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '-';
+      console.log(`  + [${f.severity.toUpperCase()}] ${loc} [${f.rule}] ${f.message}`);
+      if (f.snippet) console.log(`      ${f.snippet}`);
+    }
+    for (const f of r.audit.resolved) {
+      const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '-';
+      console.log(`  - [${f.severity.toUpperCase()}] ${loc} [${f.rule}] ${f.message}`);
+    }
+  }
+  if (r.status === 'blocked') {
+    console.log(`  blocked: ${r.blocking.length} new finding(s) need review; nothing was changed for this skill`);
+  }
+  if (r.status === 'updated') {
+    const suffix = r.acceptedRisk ? ' (risk accepted via --accept-risk)' : '';
+    console.log(
+      `  previous state: ${r.snapshot.id}; rollback with \`skilllocks rollback ${r.name}\`${suffix}`
+    );
+  }
+}
+
+function cmdUpgrade(root, positional, flags) {
+  const lock = loadLock(root);
+  const names = positional.length ? positional : Object.keys(lock.skills).sort();
+  if (names.length === 0) {
+    console.log('no skills locked; run `skilllocks add <source>` first');
+    return 0;
+  }
+  for (const name of names) {
+    if (!(name in lock.skills)) throw new Error(`unknown skill: ${name}`);
+  }
+  if (flags.check && flags.apply) throw new Error('--check and --apply are mutually exclusive');
+  const mode = flags.apply ? 'apply' : 'check';
+  if (flags.apply && !flags.yes) {
+    throw new Error('--apply rewrites skills and skills.lock.json; pass --yes to confirm');
+  }
+  const results = [];
+  for (const name of names) {
+    const oldEntry = lock.skills[name];
+    const prep = prepareUpgrade(root, name, oldEntry, { strict: !!flags.strict });
+    let result;
+    try {
+      result = {
+        name,
+        status: 'error',
+        version: oldEntry.version || '0.0.0',
+        updateAvailable: !!prep.updateAvailable,
+        applied: false,
+        error: prep.error || null,
+        diff: prep.diff || null,
+        audit: prep.audit || null,
+        blocking: prep.blocking || [],
+        newEntry: prep.candidateEntry
+          ? {
+              version: prep.candidateEntry.version,
+              integrity: prep.candidateEntry.integrity,
+              commit: prep.candidateEntry.source?.commit || null,
+            }
+          : null,
+        snapshot: null,
+        acceptedRisk: false,
+      };
+      if (!prep.ok) {
+        result.status = 'error';
+      } else if (!prep.updateAvailable) {
+        result.status = 'up-to-date';
+      } else if (mode === 'check') {
+        result.status = prep.blocking.length ? 'blocked' : 'update-available';
+      } else if (prep.blocking.length && !flags['accept-risk']) {
+        result.status = 'blocked';
+      } else {
+        const target = path.join(skillsDir(root), name);
+        const prior = ensureSnapshotForCurrent(root, name, oldEntry, target, 'pre-upgrade');
+        try {
+          swapSkillDir(root, name, prep.candidateDir);
+          const nextLock = loadLock(root);
+          nextLock.skills[name] = prep.candidateEntry;
+          saveLock(root, nextLock);
+          recordSnapshot(root, name, prep.candidateEntry, target, 'upgrade');
+          lock.skills[name] = prep.candidateEntry;
+          result.status = 'updated';
+          result.applied = true;
+          result.acceptedRisk = prep.blocking.length > 0;
+          result.snapshot = { id: prior.id, at: prior.at, action: prior.action };
+          result.previous = {
+            version: oldEntry.version || '0.0.0',
+            integrity: oldEntry.integrity,
+          };
+        } catch (err) {
+          // Best-effort atomicity: put the old tree and lock entry back.
+          try {
+            swapSkillDir(root, name, path.join(stateDir(root), 'history', name, prior.id));
+          } catch {
+            /* the snapshot remains available for manual rollback */
+          }
+          try {
+            const restore = loadLock(root);
+            restore.skills[name] = oldEntry;
+            saveLock(root, restore);
+          } catch {
+            /* original lock content is still in lock.skills */
+          }
+          result.status = 'error';
+          result.error = err.message;
+        }
+      }
+    } finally {
+      if (prep.cleanup) prep.cleanup();
+    }
+    results.push(result);
+  }
+  const ok = results.every((r) => r.status !== 'error' && r.status !== 'blocked');
+  if (flags.json) {
+    console.log(JSON.stringify({ mode, ok, results }, null, 2));
+  } else {
+    for (const r of results) printUpgradeResult(r);
+  }
+  return ok ? 0 : 1;
+}
+
+function cmdRollback(root, positional, flags) {
+  const name = positional[0];
+  if (!name || positional.length > 1) {
+    throw new Error('usage: skilllocks rollback <name> [--to <snapshot>] [--json]');
+  }
+  const lock = loadLock(root);
+  if (!(name in lock.skills)) throw new Error(`unknown skill: ${name}`);
+  const result = rollbackSkill(root, name, lock.skills[name], flags.to);
+  if (flags.json) {
+    console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+    return 0;
+  }
+  console.log(`rolled back ${name}: ${result.from.version} -> ${result.to.version}`);
+  console.log(`  from integrity: ${result.from.integrity}`);
+  console.log(`  to integrity:   ${result.to.integrity}`);
+  console.log(
+    `  restored snapshot ${result.snapshot.id} (${result.snapshot.action}, ${result.snapshot.at})`
+  );
+  console.log(`  lockfile updated; run \`skilllocks verify ${name}\` to confirm`);
+  return 0;
+}
+
 export async function main(argv) {
   // `--cwd` is documented as a global option, so accept it before the command
   // (`skilllocks --cwd DIR verify`) as well as after it (`skilllocks verify --cwd DIR`).
@@ -386,6 +751,14 @@ export async function main(argv) {
       return cmdVerify(root, flags);
     case 'audit':
       return cmdAudit(root, positional, flags);
+    case 'allow':
+      return cmdAllow(root, positional, flags);
+    case 'upgrade':
+      return cmdUpgrade(root, positional, flags);
+    case 'history':
+      return cmdHistory(root, positional, flags);
+    case 'rollback':
+      return cmdRollback(root, positional, flags);
     case 'test':
       return cmdTest(root, positional, flags);
     default:

@@ -15,7 +15,7 @@ import {
 
 export function isGitSource(source) {
   return (
-    /^(https?:\/\/|git@|ssh:\/\/|git:\/\/)/.test(source) || /\.git(\/)?$/.test(source)
+    /^(https?:\/\/|file:\/\/|git@|ssh:\/\/|git:\/\/)/.test(source) || /\.git(\/)?$/.test(source)
   );
 }
 
@@ -168,6 +168,7 @@ export function materializeSource(root, sourceArg, opts = {}) {
           type: 'git',
           url: sourceArg,
           path: opts.path ? toPosix(path.relative(repo, skillDir)) || '.' : null,
+          ref: opts.ref || null,
           commit,
         },
         cleanup,

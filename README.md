@@ -5,17 +5,18 @@
 [![node](https://img.shields.io/node/v/skilllocks.svg)](https://www.npmjs.com/package/skilllocks)
 [![license](https://img.shields.io/npm/l/skilllocks.svg)](LICENSE)
 
-> Agent Skills 的 lockfile、完整性校验、安全审计与回归评测 —— 在你把 skill 交给 Agent 之前，先把供应链管住。
+> Agent Skills 的 lockfile、完整性校验、安全审计、回归评测与可回滚更新 —— 在你把 skill 交给 Agent 之前，先把供应链管住。
 
-`skilllocks` 是一个零运行时依赖的 Node.js CLI（Node ≥ 20）。它把散落在 git 仓库、聊天记录和网盘里的 Agent Skill 文件夹，变成可锁定、可验证、可审计、可评测的包。
+`skilllocks` 是一个零运行时依赖的 Node.js CLI（Node ≥ 20）。它把散落在 git 仓库、聊天记录和网盘里的 Agent Skill 文件夹，变成可锁定、可验证、可审计、可评测、可安全升级的包。
 
-> 状态：v0.1.0 已发布到 [npm](https://www.npmjs.com/package/skilllocks) 与 [GitHub](https://github.com/IronWade/skilllocks)。
+> 状态：已发布到 [npm](https://www.npmjs.com/package/skilllocks) 与 [GitHub](https://github.com/IronWade/skilllocks)。当前版本见上方 npm 徽章，各版本变更有 [CHANGELOG.md](CHANGELOG.md)。
 
 ```bash
 skilllocks add https://github.com/acme/skills --path skills/code-review
 skilllocks verify     # 任何一个字节被改动都会失败
 skilllocks audit      # 提示词注入 / 数据外泄 / 危险命令 / 硬编码密钥
 skilllocks test       # 完整性 + frontmatter + 审计 + skill 自带评测
+skilllocks upgrade    # 默认只检查：上游 diff + 审计增量，不修改任何文件
 ```
 
 ## 为什么做这个
@@ -25,8 +26,9 @@ Agent Skill 不是普通文档，而是**会被 Agent 当成指令执行的内�
 1. **可锁定的版本**：上游改了 `SKILL.md` 的一行，行为可能完全不同，但没有任何东西会提醒你。
 2. **可验证的完整性**：下载到的 skill 和作者发布的是否一致？CI 里怎么证明？
 3. **上线前的门禁**：提示词注入、隐蔽指令、向外部发送密钥、`curl | bash`、硬编码 token，以及一次改动后的能力回归。
+4. **可控的更新**：上游改了指令或脚本，更新前能看到文件 diff 和新增的审计发现吗？升级后还能回滚吗？
 
-`skilllocks` 的答案是：`skills.lock.json`（版本 + 来源 + 逐文件哈希 + 聚合哈希）+ 启发式审计 + 可插拔的评测 runner。
+`skilllocks` 的答案是：`skills.lock.json`（版本 + 来源 + 逐文件哈希 + 聚合哈希）+ 启发式审计 + 可插拔的评测 runner + 升级前 diff / 审计增量 + 本地版本快照与回滚。
 
 ## 安装
 
@@ -66,7 +68,7 @@ skilllocks test
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: IronWade/skilllocks@v0.1.0
+- uses: IronWade/skilllocks@v0.2.0
   with:
     cwd: .
     strict: true
@@ -84,7 +86,7 @@ skilllocks add git@github.com:acme/skills.git --path skills/code-review --ref v1
 ```text
 skills.lock.json          # 锁文件（建议提交到 git）
 skills/<name>/            # 安装好的 skill（建议提交，保证 CI 可离线验证）
-.skilllocks/               # 暂存区 / 后续版本历史目录（已在 .gitignore）
+.skilllocks/               # 暂存区与版本历史快照（建议加入你的 .gitignore）
 ```
 
 ## 命令
@@ -95,10 +97,58 @@ skills/<name>/            # 安装好的 skill（建议提交，保证 CI 可离
 | `skilllocks add <git-url\|dir> [--path <subdir>] [--name <name>] [--ref <ref>] [--force]` | 复制 skill，计算哈希并写入锁文件 | 已存在且未加 `--force`；找不到/多个 `SKILL.md`；符号链接；单文件 > 5 MB 或单 skill > 25 MB |
 | `skilllocks list` | 列出已锁定的 skill | — |
 | `skilllocks verify [--json]` | 校验每个文件与锁文件一致，并检测未锁定的目录 | 缺失、被改、多出文件、聚合哈希不符、未登记目录 |
-| `skilllocks audit [name...] [--strict] [--json]` | 启发式扫描所有文本文件与 frontmatter | 默认存在 high；`--strict` 时 medium 也失败 |
+| `skilllocks audit [name...] [--strict] [--json]` | 启发式扫描所有文本文件与 frontmatter；已 `allow` 的精确发现不计入失败 | 默认存在未接受的 high；`--strict` 时 medium 也失败 |
 | `skilllocks test [name...] [--strict] [--timeout <ms>]` | 依次执行 verify、frontmatter、audit，以及 skill 自带的 `evals/run.*` | 任一检查失败 |
+| `skilllocks allow <skill> <RULE> <file:line> --reason <why>` | 人工复核后接受当前 lock 中的一条精确审计发现，写入 `auditAllow` | 缺少 `--reason`、安装内容 verify 不通过、没有匹配的原始发现 |
+| `skilllocks allow --list [name...] [--json]` | 列出已记录的接受项与理由 | 未知 skill |
+| `skilllocks upgrade [name...] [--check] [--strict] [--json]` | 默认即 `--check`：重新解析锁定来源，展示文件级 diff、审计增量与阻断项；不改文件 | 任一 skill 出现新增阻断项（high；`--strict` 含 medium）或解析错误 |
+| `skilllocks upgrade --apply --yes [name...] [--strict] [--accept-risk] [--json]` | 在快照保护下应用更新；默认拒绝新增 high，`--accept-risk` 显式覆盖阻断 | 缺少 `--yes`；新增阻断项且未 `--accept-risk`；解析或写入失败 |
+| `skilllocks history [name...] [--json]` | 查看本地快照历史（id、时间、动作、父快照、版本、integrity） | 未知 skill |
+| `skilllocks rollback <name> [--to <snapshot>] [--json]` | 回滚到上一个快照；`--to` 可指定完整 id 或唯一前缀；更新 lockfile 保持可用 | 无历史、快照指定错误、当前安装有本地改动或内容损坏 |
 
-通用选项：`--cwd <dir>` 指定项目根目录。
+通用选项：`--cwd <dir>` 指定项目根目录，可放在命令前或命令后。
+
+## 安全升级、历史与回滚（v0.2）
+
+```bash
+# 1. 先看：不写任何文件
+skilllocks upgrade
+skilllocks upgrade my-skill --strict --json
+
+# 2. 人工确认 diff 与审计增量后再应用
+skilllocks upgrade --apply --yes my-skill
+
+# 3. 如果新增的 high（或 --strict 下的 medium）可以接受
+skilllocks upgrade --apply --yes --accept-risk my-skill
+
+# 4. 查看历史、需要时回滚
+skilllocks history my-skill
+skilllocks rollback my-skill
+skilllocks rollback my-skill --to s0001-49e058ff
+```
+
+行为约定：
+
+- `upgrade` 默认只 check；`--check` 与 `--apply` 互斥。`--apply` 必须显式带 `--yes`，不会后台自动更新。
+- 只重新解析 `skills.lock.json` 里记录的来源：`git` 来源按记录的 `ref` 重新 shallow clone（未记录则用远端默认分支），`local` 来源读取锁文件记录的路径。升级前先 verify 当前安装，有任何本地改动或损坏就拒绝。
+- diff 是文件级的：A/M/D 标记、行数变化与 unified hunk。二进制文件、超过 3000 行的文件只显示元数据并标 `truncated`；每 hunk 最多 120 行、总共最多 300 行。只改换行符（CRLF/LF/末尾换行）会给出提示。
+- 阻断按**审计增量**计算：候选版相对当前版本出现新的 high 即阻断；`--strict` 下 medium 也阻断。当前版本里已人工 `allow` 的同类发现不会继承到新版本：只要候选版再次出现它、且未在新 integrity 下重新 `allow`，就会被视为新增 high 并阻断。
+- `--accept-risk` 只对本次 apply 放行阻断，不写入 `auditAllow`。若想把某条发现显式接受，用 `allow`，它会绑定到当前 integrity 与精确片段。
+- 应用前自动保存旧状态快照；更新成功后再保存新状态快照，并在结果中打印上一个快照 id。应用过程中失败会尝试换回快照并保留可运行状态。
+- 历史快照保存在 `.skilllocks/history/<skill>/`，**不在锁文件里**。`rollback` 要求当前安装 verify 干净；回滚后 lockfile 回到旧 integrity/auditAllow，但历史保留完整分支，可回到回滚前的快照。
+
+## 接受一条审计发现：allow（v0.2）
+
+```bash
+skilllocks audit my-skill --json
+# 从输出拿到规则、file、line 后，逐条人工复核，再：
+skilllocks allow my-skill REMOTE-EXEC SKILL.md:42 \
+  --reason "官方安装命令，已对照上游发布页人工复核"
+skilllocks allow --list
+skilllocks audit my-skill --strict
+```
+
+`allow` 写入锁条的 `auditAllow`，不修改 skill 文件，也不删除原始 finding；`audit` / `test` 会把匹配项从 effective findings 中移除并在 JSON 的 `allowed` 中列出。绑定条件是 `rule + file + line + snippetHash + skillIntegrity`：任意一个变化（包括文件其他位置改动导致 integrity 变化）都需要重新确认。`add --force`、替换或升级都会丢掉旧 allow，绝不静默继承。
 
 ## 锁文件格式
 
@@ -126,8 +176,23 @@ skills/<name>/            # 安装好的 skill（建议提交，保证 CI 可离
 
 - `files`：按路径排序的逐文件 SHA-256，路径统一为 POSIX 风格。
 - `integrity`：把 `路径\0哈希` 按路径排序、用 `\n` 连接后做 SHA-256，得到整个 skill 的聚合指纹。
-- `source.type = "git"` 时记录 `url`、仓库内 `path` 与 `commit`；`local` 时记录相对项目根（或绝对）路径。
-- 锁文件不含时间戳，重复 `add --force` 同一来源会得到完全相同的内容。
+- `source.type = "git"` 时记录 `url`、仓库内 `path`、`ref`（未指定为 `null`）与 `commit`；`local` 时记录相对项目根（或绝对）路径。
+- 基础条目不含时间戳，重复 `add --force` 同一来源会得到相同的基础内容；`auditAllow` 是唯一由人工 `allow` 追加的段，包含 `rule`、`file`、`line`、`snippetHash`、`reason`、`skillIntegrity`：
+
+```json
+{
+  "auditAllow": [
+    {
+      "rule": "REMOTE-EXEC",
+      "file": "SKILL.md",
+      "line": 42,
+      "snippetHash": "sha256-…",
+      "reason": "官方安装命令，已对照发布页人工复核",
+      "skillIntegrity": "sha256-49e058ff3f52…"
+    }
+  ]
+}
+```
 
 ## 审计规则（启发式）
 
@@ -171,15 +236,18 @@ skill 可以在 `evals/run.mjs`、`evals/run.js` 或 `evals/run.cjs` 提供自�
 ## 安全边界（当前版本的已知限制）
 
 - `audit` 是正则启发式，**不是**防提示词注入的沙箱，也不承诺拦截所有恶意 skill。
-- 尚无签名/发布者身份校验；git 来源只锁定当前 clone 的 commit，不验证作者身份。
+- 尚无签名/发布者身份校验、没有 registry；git 来源锁定解析到的 commit，不验证作者身份；需要签名时用 git 自身的 commit/tag 签名作为过渡。
 - `local` 来源锁定的是构建机路径，跨机器复现需改用 git 来源或自行同步目录。
 - 不解析 PDF/图片/二进制中的隐藏指令；超过 1.5 MB 的文本不扫描。
 - `evals/run.*` 与 skill 自带脚本以当前用户权限执行，没有系统级隔离。
-- 没有 registry、没有版本历史/回滚/升级 diff（见路线图）。
+- `upgrade` 只展示 diff 与审计增量，不执行评测；更新后请运行 `skilllocks test`。`--accept-risk` 的放行仅当次有效，不产生可审计的 allow 记录。
+- 历史快照只在本地 `.skilllocks/history`，不随仓库同步；干净 CI checkout 无法回滚本地历史，除非持久化该目录。`rollback` 保护的是本地已有快照，不能恢复已被删掉的历史。
+- 锁文件、审计规则与 `allow` 都是可见的本地机制；能同时改写仓库与锁文件的攻击者不受它们约束。
+- 当前只支持单命令串行升级；不做并发锁、远程 registry 升级或自动跟随上游。
 
 ## 路线图
 
-- **v0.2**：安全更新链路（真实样本校准后的最高优先级）：`upgrade --check/--apply`（重新解析 git 来源到临时目录、文件级 diff、审计增量、显式确认）、版本历史与 `rollback`；以及 per-skill `allow`/baseline，用来显式接受 `claude-api` 这类官方安装命令的高危命中。
+- **v0.2（已完成）**：安全更新链路：`upgrade --check/--apply`（重新解析锁定来源到临时目录、文件级 diff、审计增量、显式确认）、版本历史与 `rollback`；per-skill `allow`，用来显式接受 `claude-api` 这类官方安装命令的高危命中。
 - **v0.3**：Ed25519 签名与信任密钥（`skilllocks sign` / `trust`），锁文件记录发布者公钥与签名。
 - **v0.4**：GitHub Action 正式发布与 Marketplace 上架、PR 中自动 verify + audit + diff、审计规则插件化、SARIF 输出。
 - **v0.5**：轻量 registry 协议与只读索引；CI 缓存与离线 mirror。
@@ -188,7 +256,7 @@ skill 可以在 `evals/run.mjs`、`evals/run.js` 或 `evals/run.cjs` 提供自�
 ## 开发
 
 ```bash
-npm test                                   # 9 个端到端用例
+npm test                                   # 14 个端到端用例（沙箱无法启动本地 git clone 传输时 1 个用例自动跳过）
 npm run lint
 node bin/skilllocks.js --help
 ```
@@ -199,8 +267,11 @@ node bin/skilllocks.js --help
 bin/skilllocks.js          入口
 src/cli.js                命令解析与输出
 src/lib/audit.js          审计规则、上下文过滤与扫描
+src/lib/diff.js           文件树比较、二进制/大小保护与 unified hunk
 src/lib/verify.js         完整性校验
 src/lib/skill.js          来源解析、隔离克隆、校验、复制、锁条目构建
+src/lib/history.js        本地快照历史、原子替换与回滚
+src/lib/upgrade.js        来源重解析、diff、审计增量与阻断判定
 src/lib/lock.js           锁文件读写
 src/lib/util.js           哈希、遍历、frontmatter 解析、受控子进程
 examples/demo-skill/      可直接 add 的示例 skill
@@ -216,6 +287,7 @@ docs/                     PRD、真实样本审计报告、发布清单、发布
 - 安全策略：[SECURITY.md](SECURITY.md)
 - 变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 发布清单：[docs/RELEASE.md](docs/RELEASE.md)
+- v0.2.0 发布说明：[docs/RELEASE-NOTES-v0.2.0.md](docs/RELEASE-NOTES-v0.2.0.md)
 - 发布文案：[docs/LAUNCH.md](docs/LAUNCH.md)
 
 ## License

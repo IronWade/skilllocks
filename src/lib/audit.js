@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseFrontmatter, toPosix, walkFiles } from './util.js';
+import { parseFrontmatter, sha256, toPosix, walkFiles } from './util.js';
 
 export const SEVERITY_ORDER = { high: 0, medium: 1, low: 2, info: 3 };
 
@@ -241,4 +241,81 @@ export function summarize(findings) {
   const counts = { high: 0, medium: 0, low: 0, info: 0 };
   for (const f of findings) counts[f.severity] = (counts[f.severity] || 0) + 1;
   return counts;
+}
+
+export function snippetHash(snippet) {
+  return `sha256-${sha256(String(snippet ?? ''))}`;
+}
+
+/** Identity of a finding, including the exact excerpt for snippet-bearing rules. */
+export function findingKey(f) {
+  if (f.file && f.line && f.snippet != null) {
+    return `${f.rule}|${f.file}|${f.line}|${snippetHash(f.snippet)}`;
+  }
+  return `${f.rule}|${f.file ?? ''}|${f.line ?? ''}|${f.message}`;
+}
+
+/**
+ * Split raw findings into effective and explicitly allowed ones.
+ * An allow entry binds rule + file + line + exact snippet hash + the skill
+ * integrity at the time it was granted, so it stops matching as soon as the
+ * locked content changes (and `upgrade` never carries allows into a new entry).
+ */
+export function applyAllowlist(findings, entry) {
+  const allows = Array.isArray(entry?.auditAllow) ? entry.auditAllow : [];
+  const effective = [];
+  const allowed = [];
+  for (const f of findings) {
+    let hit = null;
+    if (allows.length > 0 && f.file && f.line && f.snippet != null) {
+      const hash = snippetHash(f.snippet);
+      hit =
+        allows.find(
+          (a) =>
+            a &&
+            a.rule === f.rule &&
+            a.file === f.file &&
+            a.line === f.line &&
+            a.snippetHash === hash &&
+            a.skillIntegrity === entry?.integrity
+        ) || null;
+    }
+    if (hit) {
+      allowed.push({
+        ...f,
+        allowedBy: { reason: hit.reason, skillIntegrity: hit.skillIntegrity },
+      });
+    } else {
+      effective.push(f);
+    }
+  }
+  return { findings: effective, allowed };
+}
+
+export function buildAllowEntry(finding, skillIntegrity, reason) {
+  return {
+    rule: finding.rule,
+    file: finding.file,
+    line: finding.line,
+    snippetHash: snippetHash(finding.snippet),
+    reason,
+    skillIntegrity,
+  };
+}
+
+/** Findings added or resolved between two effective audit result sets. */
+export function diffAudit(before, after) {
+  const beforeKeys = new Set(before.map(findingKey));
+  const afterKeys = new Set(after.map(findingKey));
+  const added = [];
+  const resolved = [];
+  let unchanged = 0;
+  for (const f of after) {
+    if (beforeKeys.has(findingKey(f))) unchanged++;
+    else added.push(f);
+  }
+  for (const f of before) {
+    if (!afterKeys.has(findingKey(f))) resolved.push(f);
+  }
+  return { added, resolved, unchanged };
 }
