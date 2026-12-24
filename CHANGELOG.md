@@ -2,6 +2,34 @@
 
 本项目的显著变更记录在此。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] - 2026-12-24
+
+发布者签名与信任根：用 Ed25519 把锁条目绑定到项目显式信任的公钥。
+
+### Added
+
+- `skilllocks keygen [--out <dir>] [--force] [--json]`：生成 Ed25519 发布者密钥对，默认存放在 `~/.skilllocks/keys`（`<keyId 前 16 位>.key` PKCS8 PEM、`<...>.pub.json` 公钥描述）；私钥文件权限设为 `0600`，`--out` 可指定目录，`--force` 覆盖同名密钥文件，`SKILLLOCKS_KEY_HOME` 可覆盖默认目录。
+- `skilllocks sign [name...] [--key <file>] [--json]`：为已锁定且 `verify` 通过的 skill 在锁条目写入可选 `signature`（`format: skilllocks-signature-v1`、`algorithm: ed25519`、`keyId`、`publicKey`、base64 `signature`、`signedAt`）。签名载荷是规范 JSON `{format, name, version, integrity, files}`（`files` 按路径排序）的 UTF-8 字节；安装内容与锁不一致、私钥缺失或密钥不唯一时报错；不自动信任公钥。
+- `skilllocks trust [list] [--json]`、`trust add <public-key.json> [--label <name>] [--json]`、`trust remove <keyId|唯一前缀> [--json]`：维护项目内的 `skilllocks.trust.json`（`trustVersion: 1`，按 `keyId + algorithm + publicKey` 精确匹配）；`trust add` 只校验公钥格式与 keyId，不校验外部身份。
+- `verify --require-signature` 与 `test --require-signature`：要求每个锁条目都有受信任的有效签名。`verify` 结果新增每个 skill 的 `signature` 状态，`test` 会显示签名情况并把签名问题纳入失败条件。
+- 签名状态语义：未签名 skill 在默认 `verify`/`test` 中仍可通过并显示 `unsigned; not required`；已签名但密码学无效（`signature-invalid`）或公钥不在 trust store（`untrusted-key`）默认即失败。
+- 升级与回滚中的签名处理：候选与当前内容载荷完全相同时（例如仅 `source.commit` 变化）保留原签名；内容一变则清除旧签名（`upgrade --check` 显示 `signatureCleared` 并提示重签），`upgrade --apply` 后不携带旧签名；`rollback` 恢复旧快照的锁条目及原签名；重签后可恢复通过。
+- composite Action 新增 `require-signature` 输入（`true` 时在 CI 中传入 `--require-signature`）。
+- 测试新增 3 个端到端用例（共 17 个）：Ed25519 签名/信任/篡改检测、未签名策略与对篡改内容拒绝签名、升级清除签名与回滚恢复签名。
+
+### Changed
+
+- `skills.lock.json` 的 `lockfileVersion` 仍为 `1`；`signature` 是可选字段，未签名的旧锁文件无需迁移即可继续使用。
+- 只有锁文件或信任库被同时篡改时本地信任链才会失效；文档明确要求通过独立可信渠道核对公钥指纹后再 `trust add`。
+- `package.json` 与 `docs/`：版本升至 `0.3.0`；README 增加签名与信任章节，PRD/LAUNCH/发布说明同步更新。
+
+### Known limitations
+
+- 没有密钥撤销列表、签名透明日志/可信时间戳、密钥轮换协议、多方门限或发布者身份注册；从 trust store 移除公钥后旧签名不再受信，但不会追溯阻止已经应用的内容。
+- 私钥是未加密的 PKCS8 PEM（权限 `0600`），泄露即可伪造该发布者签名；保护私钥和发布后通过独立渠道核对公钥指纹仍由用户负责。
+- 默认仍允许未签名 skill 通过；需要强制签名时请在 CI 与本地显式使用 `--require-signature`（或在 Action 中设置 `require-signature: true`）。
+- 签名只证明持有对应私钥者对 `name/version/integrity/files` 载荷的认可，不证明内容安全，不替代 `audit`、评测或沙箱；`source`、`description`、`auditAllow` 与 `signedAt` 不在载荷内。
+
 ## [0.2.0] - 2026-12-24
 
 安全更新链路：升级前先看 diff 与审计增量，人工确认后应用，旧状态可回滚。

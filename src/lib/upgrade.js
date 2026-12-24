@@ -4,6 +4,7 @@ import { buildLockEntry, materializeSource, validatePayload } from './skill.js';
 import { verifySkillDir } from './verify.js';
 import { applyAllowlist, auditSkill, diffAudit, summarize } from './audit.js';
 import { computeTreeDiff } from './diff.js';
+import { signingPayload } from './sign.js';
 
 function materializeLockedSource(root, entry) {
   const source = entry.source;
@@ -55,6 +56,20 @@ export function prepareUpgrade(root, name, entry, opts = {}) {
     materialized = materializeLockedSource(root, entry);
     validatePayload(materialized.dir);
     const { entry: candidateEntry } = buildLockEntry(materialized.dir, materialized.source);
+    let signatureCleared = false;
+    if (entry.signature) {
+      try {
+        if (signingPayload(name, candidateEntry).equals(signingPayload(name, entry))) {
+          // Source metadata (for example a git commit) may move without changing
+          // the signed payload, so the existing publisher signature can be kept.
+          candidateEntry.signature = entry.signature;
+        } else {
+          signatureCleared = true;
+        }
+      } catch {
+        signatureCleared = true;
+      }
+    }
 
     const diff = computeTreeDiff(installedDir, materialized.dir, entry.files, candidateEntry.files);
     const candidateRaw = auditSkill(name, materialized.dir);
@@ -76,6 +91,7 @@ export function prepareUpgrade(root, name, entry, opts = {}) {
       ok: true,
       error: null,
       updateAvailable,
+      signatureCleared,
       candidateEntry,
       candidateDir: materialized.dir,
       cleanup: materialized.cleanup,

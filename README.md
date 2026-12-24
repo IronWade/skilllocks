@@ -5,15 +5,17 @@
 [![node](https://img.shields.io/node/v/skilllocks.svg)](https://www.npmjs.com/package/skilllocks)
 [![license](https://img.shields.io/npm/l/skilllocks.svg)](LICENSE)
 
-> Agent Skills 的 lockfile、完整性校验、安全审计、回归评测与可回滚更新 —— 在你把 skill 交给 Agent 之前，先把供应链管住。
+> Agent Skills 的 lockfile、完整性校验、Ed25519 发布者签名、安全审计、回归评测与可回滚更新 —— 在你把 skill 交给 Agent 之前，先把供应链管住。
 
-`skilllocks` 是一个零运行时依赖的 Node.js CLI（Node ≥ 20）。它把散落在 git 仓库、聊天记录和网盘里的 Agent Skill 文件夹，变成可锁定、可验证、可审计、可评测、可安全升级的包。
+`skilllocks` 是一个零运行时依赖的 Node.js CLI（Node ≥ 20）。它把散落在 git 仓库、聊天记录和网盘里的 Agent Skill 文件夹，变成可锁定、可验证签名、可审计、可评测、可安全升级的包。
 
 > 状态：已发布到 [npm](https://www.npmjs.com/package/skilllocks) 与 [GitHub](https://github.com/IronWade/skilllocks)。当前版本见上方 npm 徽章，各版本变更有 [CHANGELOG.md](CHANGELOG.md)。
 
 ```bash
 skilllocks add https://github.com/acme/skills --path skills/code-review
 skilllocks verify     # 任何一个字节被改动都会失败
+skilllocks sign       # 用 Ed25519 发布者私钥为锁定的 skill 签名（可选）
+skilllocks trust add  # 把核对过的发布者公钥加入项目 trust store
 skilllocks audit      # 提示词注入 / 数据外泄 / 危险命令 / 硬编码密钥
 skilllocks test       # 完整性 + frontmatter + 审计 + skill 自带评测
 skilllocks upgrade    # 默认只检查：上游 diff + 审计增量，不修改任何文件
@@ -28,7 +30,7 @@ Agent Skill 不是普通文档，而是**会被 Agent 当成指令执行的内�
 3. **上线前的门禁**：提示词注入、隐蔽指令、向外部发送密钥、`curl | bash`、硬编码 token，以及一次改动后的能力回归。
 4. **可控的更新**：上游改了指令或脚本，更新前能看到文件 diff 和新增的审计发现吗？升级后还能回滚吗？
 
-`skilllocks` 的答案是：`skills.lock.json`（版本 + 来源 + 逐文件哈希 + 聚合哈希）+ 启发式审计 + 可插拔的评测 runner + 升级前 diff / 审计增量 + 本地版本快照与回滚。
+`skilllocks` 的答案是：`skills.lock.json`（版本 + 来源 + 逐文件哈希 + 聚合哈希 + 可选 Ed25519 发布者签名）+ 项目级信任公钥 + 启发式审计 + 可插拔的评测 runner + 升级前 diff / 审计增量 + 本地版本快照与回滚。
 
 ## 安装
 
@@ -68,10 +70,11 @@ skilllocks test
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: IronWade/skilllocks@v0.2.0
+- uses: IronWade/skilllocks@v0.3.0
   with:
     cwd: .
     strict: true
+    require-signature: true   # 可选：CI 强制所有已锁定 skill 都由受信任公钥签名
 ```
 
 从 git 仓库添加（`--path` 指向仓库中的 skill 目录；不传时会自动在仓库根及往下两层寻找唯一的 `SKILL.md`）：
@@ -86,6 +89,7 @@ skilllocks add git@github.com:acme/skills.git --path skills/code-review --ref v1
 ```text
 skills.lock.json          # 锁文件（建议提交到 git）
 skills/<name>/            # 安装好的 skill（建议提交，保证 CI 可离线验证）
+skilllocks.trust.json     # 受信任的发布者公钥（建议提交，像代码一样在 PR 中审查）
 .skilllocks/               # 暂存区与版本历史快照（建议加入你的 .gitignore）
 ```
 
@@ -96,15 +100,20 @@ skills/<name>/            # 安装好的 skill（建议提交，保证 CI 可离
 | `skilllocks init` | 创建 `skills.lock.json` 与 `skills/` | 锁文件损坏 |
 | `skilllocks add <git-url\|dir> [--path <subdir>] [--name <name>] [--ref <ref>] [--force]` | 复制 skill，计算哈希并写入锁文件 | 已存在且未加 `--force`；找不到/多个 `SKILL.md`；符号链接；单文件 > 5 MB 或单 skill > 25 MB |
 | `skilllocks list` | 列出已锁定的 skill | — |
-| `skilllocks verify [--json]` | 校验每个文件与锁文件一致，并检测未锁定的目录 | 缺失、被改、多出文件、聚合哈希不符、未登记目录 |
+| `skilllocks verify [--require-signature] [--json]` | 校验每个文件与锁文件一致，检测未锁定的目录，并校验已有签名与信任状态 | 缺失、被改、多出文件、聚合哈希不符、未登记目录、已签名但无效或不受信任；`--require-signature` 时还会拒绝未签名 |
 | `skilllocks audit [name...] [--strict] [--json]` | 启发式扫描所有文本文件与 frontmatter；已 `allow` 的精确发现不计入失败 | 默认存在未接受的 high；`--strict` 时 medium 也失败 |
-| `skilllocks test [name...] [--strict] [--timeout <ms>]` | 依次执行 verify、frontmatter、audit，以及 skill 自带的 `evals/run.*` | 任一检查失败 |
+| `skilllocks test [name...] [--strict] [--require-signature] [--timeout <ms>]` | 依次执行 verify、签名、frontmatter、audit，以及 skill 自带的 `evals/run.*` | 任一检查失败 |
 | `skilllocks allow <skill> <RULE> <file:line> --reason <why>` | 人工复核后接受当前 lock 中的一条精确审计发现，写入 `auditAllow` | 缺少 `--reason`、安装内容 verify 不通过、没有匹配的原始发现 |
 | `skilllocks allow --list [name...] [--json]` | 列出已记录的接受项与理由 | 未知 skill |
 | `skilllocks upgrade [name...] [--check] [--strict] [--json]` | 默认即 `--check`：重新解析锁定来源，展示文件级 diff、审计增量与阻断项；不改文件 | 任一 skill 出现新增阻断项（high；`--strict` 含 medium）或解析错误 |
 | `skilllocks upgrade --apply --yes [name...] [--strict] [--accept-risk] [--json]` | 在快照保护下应用更新；默认拒绝新增 high，`--accept-risk` 显式覆盖阻断 | 缺少 `--yes`；新增阻断项且未 `--accept-risk`；解析或写入失败 |
 | `skilllocks history [name...] [--json]` | 查看本地快照历史（id、时间、动作、父快照、版本、integrity） | 未知 skill |
 | `skilllocks rollback <name> [--to <snapshot>] [--json]` | 回滚到上一个快照；`--to` 可指定完整 id 或唯一前缀；更新 lockfile 保持可用 | 无历史、快照指定错误、当前安装有本地改动或内容损坏 |
+| `skilllocks keygen [--out <dir>] [--force] [--json]` | 生成 Ed25519 密钥对；默认私钥与公钥文件写到 `~/.skilllocks/keys/` | 写密钥失败 |
+| `skilllocks sign [name...] [--key <file>] [--json]` | 为已锁定且 verify 通过的 skill 写入发布者签名；不自动信任 | 未知 skill、安装内容与锁不一致、私钥不可读或格式错误、默认密钥目录里不唯一且未传 `--key` |
+| `skilllocks trust [list] [--json]` | 列出项目 `skilllocks.trust.json` 中受信任的公钥 | trust 文件损坏 |
+| `skilllocks trust add <public-key.json> [--label <name>] [--json]` | 把发布者公钥文件加入 `skilllocks.trust.json` | 公钥格式/类型/keyId 不符、文件不可读 |
+| `skilllocks trust remove <keyId\|prefix> [--json]` | 从 `skilllocks.trust.json` 移除受信任公钥 | 未知前缀或有歧义 |
 
 通用选项：`--cwd <dir>` 指定项目根目录，可放在命令前或命令后。
 
@@ -137,6 +146,61 @@ skilllocks rollback my-skill --to s0001-49e058ff
 - 应用前自动保存旧状态快照；更新成功后再保存新状态快照，并在结果中打印上一个快照 id。应用过程中失败会尝试换回快照并保留可运行状态。
 - 历史快照保存在 `.skilllocks/history/<skill>/`，**不在锁文件里**。`rollback` 要求当前安装 verify 干净；回滚后 lockfile 回到旧 integrity/auditAllow，但历史保留完整分支，可回到回滚前的快照。
 
+## 发布者签名与信任密钥（v0.3）
+
+`skills.lock.json` 里的哈希只能证明“现在的内容等于当初锁定的内容”，不能回答“这个 lock 条目是否由某个发布者认可”。v0.3 在 lock 条目上增加可选的 `signature`：发布者用 Ed25519 私钥对 skill 的名称、版本、`integrity` 与逐文件哈希签名；消费方把信任的公钥放进 `skilllocks.trust.json`，`verify` 才接受该签名。签名不会自动被信任。
+
+### 工作流
+
+```bash
+# 1. 生成密钥对：默认写入 ~/.skilllocks/keys/；也可 --out <dir>
+skilllocks keygen
+
+# 2. 锁定并检查 skill，然后为它签名
+skilllocks add /path/to/skill
+skilllocks verify
+skilllocks sign my-skill --key ~/.skilllocks/keys/<id>.key
+
+# 3. 通过独立可信渠道核对公钥指纹后，把公钥加入项目 trust store
+skilllocks trust add ~/.skilllocks/keys/<id>.pub.json --label "my-release-key"
+
+# 4. CI 强制所有 skill 都已签名且签名受信任
+skilllocks verify --require-signature
+skilllocks test --strict --require-signature
+skilllocks trust list
+skilllocks trust remove <keyId|唯一前缀>
+```
+
+行为约定：
+
+- 兼容旧项目：未签名 skill 在默认 `verify` / `test` 中仍然通过（`test` 会显示 `signature (unsigned; not required)`）；只想接受已签名 skill 时显式加 `--require-signature`。
+- `verify` 默认就会拒绝**已签名但密码学无效**或**签名者不在当前 `skilllocks.trust.json`** 的条目。仅签名、未 `trust add` 会报 `untrusted-key`。
+- `sign` 只签已锁定且 `verify` 通过的 skill；安装目录有任何改动、缺失或多余文件时拒绝签名。
+- 签名载荷是规范 JSON：`format: "skilllocks-signature-v1"`、`name`、`version`、`integrity`、`files`（按路径排序）。Ed25519 验证的是这些内容的 UTF-8 字节；`source`、`description`、`auditAllow` 与 `signature.signedAt` 不在载荷内，因此 `allow` 不会使签名失效，而任何内容、版本或文件哈希变化都会使旧签名失效。
+- 升级时如果候选的内容载荷与当前完全相同（例如仅 `source.commit` 变化），原签名保留；一旦内容变了，check 会提示需要重签，apply 后新 lock 条目不携带旧签名，绝不会把旧发布者签名错误沿用。`rollback` 会把旧快照里的 lock 条目连同原签名一起恢复。
+- `skilllocks.trust.json` 建议提交到仓库并在 PR 中审查。如果攻击者能同时修改锁文件和 trust store，本地签名校验不能保护你；请通过独立可信渠道（发布页、GitHub Release、线下指纹）核对 `keyId` 后再执行 `trust add`。
+
+签名条目示例：
+
+```json
+{
+  "format": "skilllocks-signature-v1",
+  "algorithm": "ed25519",
+  "keyId": "sha256:<64-hex>",
+  "publicKey": "<SPKI DER base64>",
+  "signature": "<Ed25519 signature, base64>",
+  "signedAt": "2026-12-24T00:00:00.000Z"
+}
+```
+
+`keyId = "sha256:" + SHA-256(SPKI DER 公钥) 的十六进制`。私钥为 `<keyid前16位>.key` 的 PKCS#8 PEM，默认在 `~/.skilllocks/keys/`（POSIX 上 mode 0600），**不是口令加密格式**，请保护该文件；CI 中请通过密钥文件秘密挂载，不要提交私钥。可用环境变量 `SKILLLOCKS_KEY_HOME` 改变默认密钥目录。
+
+局限（v0.3）：
+
+- 没有密钥撤销列表、签名时间戳/透明日志、密钥轮换协议或多方门限；从 trust store 移除公钥后旧签名不再受信，但不会追溯阻止已经应用的内容。
+- 没有发布者身份注册或信任发现机制；公钥本身不等于身份，仍需通过项目 README、Release 或线下渠道独立核对指纹。
+- 保护范围是 lock 条目的名称、版本与哈希；不覆盖 `auditAllow`（本地人工策略），也不替代审计、评测或沙箱。私钥泄露即可伪造该发布者签名，直到把对应公钥从 trust store 移除。
+
 ## 接受一条审计发现：allow（v0.2）
 
 ```bash
@@ -168,6 +232,14 @@ skilllocks audit my-skill --strict
         "SKILL.md": "sha256-…",
         "evals/run.mjs": "sha256-…",
         "scripts/changelog.mjs": "sha256-…"
+      },
+      "signature": {
+        "format": "skilllocks-signature-v1",
+        "algorithm": "ed25519",
+        "keyId": "sha256:<64-hex>",
+        "publicKey": "<SPKI DER base64>",
+        "signature": "<Ed25519 signature, base64>",
+        "signedAt": "2026-12-24T00:00:00.000Z"
       }
     }
   }
@@ -177,7 +249,7 @@ skilllocks audit my-skill --strict
 - `files`：按路径排序的逐文件 SHA-256，路径统一为 POSIX 风格。
 - `integrity`：把 `路径\0哈希` 按路径排序、用 `\n` 连接后做 SHA-256，得到整个 skill 的聚合指纹。
 - `source.type = "git"` 时记录 `url`、仓库内 `path`、`ref`（未指定为 `null`）与 `commit`；`local` 时记录相对项目根（或绝对）路径。
-- 基础条目不含时间戳，重复 `add --force` 同一来源会得到相同的基础内容；`auditAllow` 是唯一由人工 `allow` 追加的段，包含 `rule`、`file`、`line`、`snippetHash`、`reason`、`skillIntegrity`：
+- 基础条目不含时间戳，重复 `add --force` 同一来源会得到相同的基础内容；`auditAllow` 由人工 `allow` 追加，`signature` 由 `sign` 追加。`auditAllow` 包含 `rule`、`file`、`line`、`snippetHash`、`reason`、`skillIntegrity`：
 
 ```json
 {
@@ -193,6 +265,8 @@ skilllocks audit my-skill --strict
   ]
 }
 ```
+
+`signature` 是可选字段；未签名的锁条目保持原有格式，`lockfileVersion` 仍为 1。签名覆盖的内容与验证语义见上一节。
 
 ## 审计规则（启发式）
 
@@ -236,7 +310,8 @@ skill 可以在 `evals/run.mjs`、`evals/run.js` 或 `evals/run.cjs` 提供自�
 ## 安全边界（当前版本的已知限制）
 
 - `audit` 是正则启发式，**不是**防提示词注入的沙箱，也不承诺拦截所有恶意 skill。
-- 尚无签名/发布者身份校验、没有 registry；git 来源锁定解析到的 commit，不验证作者身份；需要签名时用 git 自身的 commit/tag 签名作为过渡。
+- 发布者签名需要你自己建立信任根：任意公钥生成的签名都可能是密码学有效的，只有 `skilllocks.trust.json` 中显式信任的 `keyId` 才通过；`trust add` 不校验外部身份，没有撤销列表、透明日志、密钥轮换或 registry。默认 `verify` 仍允许未签名 skill，需要门禁时请加 `--require-signature`。私钥是未加密 PEM，需要自行保护。
+- git 来源锁定解析到的 commit，但不验证 GitHub 作者身份；需要发布者身份保证时使用 Ed25519 签名并将公钥指纹通过独立渠道核对。
 - `local` 来源锁定的是构建机路径，跨机器复现需改用 git 来源或自行同步目录。
 - 不解析 PDF/图片/二进制中的隐藏指令；超过 1.5 MB 的文本不扫描。
 - `evals/run.*` 与 skill 自带脚本以当前用户权限执行，没有系统级隔离。
@@ -248,7 +323,7 @@ skill 可以在 `evals/run.mjs`、`evals/run.js` 或 `evals/run.cjs` 提供自�
 ## 路线图
 
 - **v0.2（已完成）**：安全更新链路：`upgrade --check/--apply`（重新解析锁定来源到临时目录、文件级 diff、审计增量、显式确认）、版本历史与 `rollback`；per-skill `allow`，用来显式接受 `claude-api` 这类官方安装命令的高危命中。
-- **v0.3**：Ed25519 签名与信任密钥（`skilllocks sign` / `trust`），锁文件记录发布者公钥与签名。
+- **v0.3（已完成）**：Ed25519 发布者签名与项目级信任根：`keygen` / `sign` / `trust` / `--require-signature`，签名覆盖名称、版本、逐文件哈希与 `integrity`；升级仅在载荷不变时保留签名，内容变化时清除并提示重签，回滚恢复历史签名。
 - **v0.4**：GitHub Action 正式发布与 Marketplace 上架、PR 中自动 verify + audit + diff、审计规则插件化、SARIF 输出。
 - **v0.5**：轻量 registry 协议与只读索引；CI 缓存与离线 mirror。
 - **探索**：LLM-as-judge 评测适配层；把锁定后的 skill 自动同步为 Claude Code / Codex / Cursor / DSH 等客户端的可发现目录。
@@ -256,7 +331,7 @@ skill 可以在 `evals/run.mjs`、`evals/run.js` 或 `evals/run.cjs` 提供自�
 ## 开发
 
 ```bash
-npm test                                   # 14 个端到端用例（沙箱无法启动本地 git clone 传输时 1 个用例自动跳过）
+npm test                                   # 17 个端到端用例（本地 git clone 传输不可用时 1 个用例自动跳过）
 npm run lint
 node bin/skilllocks.js --help
 ```
@@ -269,6 +344,7 @@ src/cli.js                命令解析与输出
 src/lib/audit.js          审计规则、上下文过滤与扫描
 src/lib/diff.js           文件树比较、二进制/大小保护与 unified hunk
 src/lib/verify.js         完整性校验
+src/lib/sign.js           Ed25519 签名、信任存储与签名验证
 src/lib/skill.js          来源解析、隔离克隆、校验、复制、锁条目构建
 src/lib/history.js        本地快照历史、原子替换与回滚
 src/lib/upgrade.js        来源重解析、diff、审计增量与阻断判定
@@ -287,6 +363,7 @@ docs/                     PRD、真实样本审计报告、发布清单、发布
 - 安全策略：[SECURITY.md](SECURITY.md)
 - 变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 发布清单：[docs/RELEASE.md](docs/RELEASE.md)
+- v0.3.0 发布说明：[docs/RELEASE-NOTES-v0.3.0.md](docs/RELEASE-NOTES-v0.3.0.md)
 - v0.2.0 发布说明：[docs/RELEASE-NOTES-v0.2.0.md](docs/RELEASE-NOTES-v0.2.0.md)
 - 发布文案：[docs/LAUNCH.md](docs/LAUNCH.md)
 

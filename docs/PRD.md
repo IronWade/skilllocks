@@ -1,6 +1,6 @@
 # skilllocks 产品说明（PRD）
 
-> 版本：v0.2 · 2026-12-24 · 状态：v0.1.0 已发布；v0.2.0 安全更新链路已交付
+> 版本：v0.3 · 2026-12-24 · 状态：v0.1.0、v0.2.0 已发布；v0.3.0 发布者签名与信任根已交付
 
 ## 1. 一句话
 
@@ -25,7 +25,7 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 | npm / pnpm | JS 包管理、lockfile | 不理解 `SKILL.md`、指令安全、提示词注入；需要 registry/包结构 |
 | 客户端 skill manager | 本地发现、启用/禁用 | 厂商绑定；通常不做哈希、审计、回归评测 |
 | 代码/依赖安全扫描器 | CVE、代码规则 | 不扫描自然语言指令中的隐藏指令与越权语义 |
-| **skilllocks** | 统一 open lockfile + 完整性校验 + 指令级审计 + 自带评测 runner + 升级前 diff/回滚 + CI 友好 | 不提供 registry；发布者签名在 v0.3 |
+| **skilllocks** | 统一 open lockfile + 完整性校验 + Ed25519 发布者签名与项目信任根 + 指令级审计 + 自带评测 runner + 升级前 diff/回滚 + CI 友好 | 不提供 registry/远程发现；签名是可选能力，默认不强制 |
 
 **楔子**：一个格式开放、零依赖、任何 Agent 客户端都能消费的 `skills.lock.json` + 最有价值的官方审计规则包。
 
@@ -56,7 +56,7 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 - 不做 registry/marketplace/账号系统；
 - 不自动修改或安装到各客户端技能目录；
 - 不提供 LLM-as-judge 评分；
-- 不做数字签名（留给 v0.3）；
+- 不做数字签名（v0.3 已交付可选 Ed25519 签名与项目 trust store）；
 - 不做自动更新/回滚（留给 v0.2，已交付）。
 
 ## 5.1 v0.2 已交付：安全更新链路
@@ -74,11 +74,29 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 
 **不做（留给后续）**
 
-- 签名/发布者身份校验（v0.3）；
 - registry/远程发现/自动跟随上游、后台自动更新；
 - 升级时自动运行评测（用户更新后自行 `skilllocks test`）；
 - 并发锁、多项目共享历史、远程历史同步；
 - 机器可读的 allow 策略文件 / 团队策略（open-core 候选）。
+
+## 5.2 v0.3 已交付：发布者签名与信任根
+
+**问题**：锁文件里的哈希只能回答「安装内容是否等于锁定时记录的内容」，不能回答「这条锁记录由谁认可、是否属于项目信任的发布者」。`git` 来源的 commit、`integrity` 与 `auditAllow` 都可由持有仓库写权限的人改写。
+
+**做**
+
+- `keygen`：生成 Ed25519 密钥对（私钥 PKCS8 PEM、`0600`；公钥描述含 `keyId/algorithm/publicKey/createdAt`，`keyId` 为公钥 SPKI DER 的 SHA-256）。支持 `--out` 与 `SKILLLOCKS_KEY_HOME`。
+- `sign`：为已锁定且安装内容 `verify` 干净的 skill 写入可选 `signature`；签名载荷是规范 JSON `{format: "skilllocks-signature-v1", name, version, integrity, files}`（`files` 按路径排序）的 UTF-8 字节。`source`、`description`、`auditAllow` 与 `signedAt` 不在载荷内。
+- `trust list/add/remove`：项目级 `skilllocks.trust.json`（`trustVersion: 1`），按 `keyId + algorithm + publicKey` 精确匹配信任公钥；`trust add` 只校验格式与 keyId，不校验外部身份。
+- `verify`/`test --require-signature`：强制每个锁条目具有受信任的有效签名。默认兼容旧项目允许未签名条目；但已签名而**无效**或**签名者不受信任**的条目默认即失败（fail-closed）。`verify` JSON 为每个条目输出 `signature: {signed, valid, trusted, keyId}`，未锁定目录为 `null`。
+- 升级签名语义：候选内容载荷与当前一致时（如仅 commit 变化）沿用原签名；内容改动时清除旧签名（`signatureCleared`），不把旧发布者签名错误沿用；重签后恢复；`rollback` 连同锁条目恢复旧签名，`allow` 不影响签名有效性。
+- composite Action 增加 `require-signature` 输入；README 增加「发布者签名与信任密钥（v0.3）」完整章节与三条限制。
+
+**不做 / 边界**
+
+- 不做身份注册、信任发现、密钥撤销列表、透明日志、可信时间戳、密钥轮换协议或门限签名；从 trust store 移除公钥后旧签名不再受信，但不追溯阻止已应用内容。
+- 不加密私钥（文件权限 `0600` 依赖 OS 与用户自行保护）；不改变默认兼容策略（未签名仍放行，除非显式 `--require-signature`）。
+- 签名不替代审计、评测或沙箱；能同时改写锁文件与 trust store 的攻击者仍不受本地校验约束，必须通过独立可信渠道核对 `keyId`。
 
 ## 6. 关键设计决策
 
@@ -98,6 +116,10 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 | diff 设硬上限 | 防止超大或二进制文件拖垮终端/内存；超限只展示元数据并标记 `truncated`。 |
 | 历史独立于锁文件 | 锁文件保持可提交、确定性；快照与父指针在本地 `.skilllocks/history`，回滚后节点不删，支持分支与再升级。 |
 | allow 绑定精确片段与 integrity | 防止改一行后旧豁免继续有效；`--accept-risk` 只是当次放行，不产生持久豁免。 |
+| 签名选 Ed25519 + 规范 JSON 载荷 | Node 内置 crypto 可直接验证、零运行时依赖；对稳定语义字段排序签名，避免锁文件展示字段或 JSON 空白影响验签。 |
+| 签名可选、信任显式且信任库独立 | 旧锁文件与未签名项目无需迁移；`sign` 不等于受信，`trust add` 是明确的人工信任决定，trust store 可随仓库评审。 |
+| 已签但无效/不受信任 fail-closed，未签默认兼容 | 只在明确要求 `--require-signature` 时强制覆盖所有 skill；但任何看起来已签名的条目必须真正通过密码学与信任校验，避免「假签名」蒙混。 |
+| 升级只在载荷未变时保留签名，回滚恢复原签名 | 签名是发布者对特定内容载荷的认可，不能自动继承到新内容；回滚到被签名过的旧状态应能重新验证。 |
 
 ## 7. 成功指标（发布后 30 天）
 
@@ -128,7 +150,7 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 |---|---|---|
 | 各客户端推出自己的 lock/skill manager | 被边缘化 | 保持格式开放、可迁移；优先支持多客户端；审计与评测做深。 |
 | 审计误报导致用户忽略告警 | 规则失去信任 | 默认仅 high 阻断；`allow` 记录精确豁免与理由；`--json` 可审阅；用 20 个真实 skill 调参。 |
-| 审计被轻易绕过 | 虚假安全感 | 文档明示启发式定位；后续加入签名与沙箱执行；不以「扫过即安全」宣传。 |
+| 审计被轻易绕过 | 虚假安全感 | 文档明示启发式定位；v0.3 签名只解决「谁认可了该载荷」，不解决内容安全；后续加入沙箱/容器执行；不以「扫过即安全」宣传。 |
 | 需求不足，用户觉得 git submodule 够用 | 增长停滞 | 用真实投毒/漂移案例和 CI 门禁价值验证；14 天止损。 |
 | 执行不可信评测脚本的风险 | 安全事件 | 默认不跑评估；文档警示；后续沙箱/容器运行。 |
 | 名称被占用/商标冲突 | 发布受阻 | 原名 `skillpack` 与 npm 已有包 `skillpack@0.1.3` 冲突，v0.1 发布名改为 `skilllocks`（已查 npm 未被占用，GitHub 无同名仓库，目标为 `IronWade/skilllocks`）；商标与域名未查。 |
@@ -138,5 +160,6 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 - **M1（已完成）**：v0.1 CLI + 端到端测试 + 示例 skill。
 - **M2（已完成）**：GitHub 仓库、README 打磨、npm 发布（`skilllocks@0.1.0`）、CI 自测。
 - **M3（已完成）**：GitHub Action、真实 20 skill 兼容性测试报告、`upgrade --check/--apply`、`allow`。
-- **M4（v0.2 已完成部分）**：版本历史与回滚、安全增量升级、14 个端到端用例（本沙箱 13 通过 + 1 git 传输用例自动跳过）。
-- **M5（后续）**：v0.3 Ed25519 签名/信任密钥；v0.4 SARIF、Action Marketplace、审计插件化。
+- **M4（v0.2 已完成）**：版本历史与回滚、安全增量升级、14 个端到端用例（本沙箱 13 通过 + 1 git 传输用例自动跳过）。
+- **M5（v0.3 已完成）**：Ed25519 发布者签名与项目级信任根（`keygen`/`sign`/`trust`/`--require-signature`、升级/回滚签名语义、Action `require-signature` 输入）、3 个新端到端用例（共 17 个，本沙箱 16 通过 + 1 git 传输用例自动跳过）。
+- **M6（后续）**：v0.4 SARIF、GitHub Action Marketplace 上架、审计规则插件化、可提交的团队策略文件。

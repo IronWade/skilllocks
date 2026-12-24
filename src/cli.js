@@ -31,12 +31,39 @@ import {
   swapSkillDir,
 } from './lib/history.js';
 import { prepareUpgrade } from './lib/upgrade.js';
+import {
+  TRUSTFILE,
+  TRUST_VERSION,
+  addTrustedKey,
+  findDefaultPrivateKey,
+  generateKeypair,
+  keyHome,
+  listTrustedKeys,
+  loadPrivateKey,
+  loadTrust,
+  removeTrustedKey,
+  shortKeyId,
+  signEntry,
+  trustPath,
+  verifyEntrySignature,
+} from './lib/sign.js';
 
 const VERSION = JSON.parse(
   fs.readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')
 ).version;
 
-const VALUE_FLAGS = new Set(['path', 'name', 'ref', 'cwd', 'timeout', 'reason', 'to']);
+const VALUE_FLAGS = new Set([
+  'path',
+  'name',
+  'ref',
+  'cwd',
+  'timeout',
+  'reason',
+  'to',
+  'key',
+  'out',
+  'label',
+]);
 
 function parseArgs(argv) {
   const positional = [];
@@ -75,14 +102,19 @@ Usage:
   skilllocks init
   skilllocks add <git-url|dir> [--path <subdir>] [--name <name>] [--ref <git-ref>] [--force]
   skilllocks list
-  skilllocks verify [--json]
+  skilllocks verify [--require-signature] [--json]
   skilllocks audit [name...] [--strict] [--json]
   skilllocks allow <skill> <rule> <file:line> --reason <why>
   skilllocks allow --list [name...] [--json]
   skilllocks upgrade [name...] [--check | --apply --yes] [--strict] [--accept-risk] [--json]
   skilllocks history [name...] [--json]
   skilllocks rollback <name> [--to <snapshot>] [--json]
-  skilllocks test [name...] [--strict] [--timeout <ms>]
+  skilllocks test [name...] [--strict] [--require-signature] [--timeout <ms>]
+  skilllocks keygen [--out <dir>] [--force] [--json]
+  skilllocks sign [name...] [--key <private-key-file>] [--json]
+  skilllocks trust [list] [--json]
+  skilllocks trust add <public-key.json> [--label <name>] [--json]
+  skilllocks trust remove <keyId|prefix> [--json]
 
 Global options:
   --cwd <dir>      project root (default: current directory)
@@ -90,21 +122,31 @@ Global options:
   -v, --version    show version
 
 Files:
-  skills.lock.json        lockfile: version, source, integrity, per-file hashes
+  skills.lock.json        lockfile: version, source, integrity, per-file hashes, signatures
   skills/<name>/          installed skill packages
   .skilllocks/             staging, snapshots and rollback history
+  skilllocks.trust.json   trusted publisher public keys (commit and review this file)
 
 Commands:
   init      create skills.lock.json and skills/
   add       copy a skill into skills/ and lock its exact file hashes
   list      list locked skills
-  verify    fail if any locked file is missing, modified, extra, or unlocked
+  verify    fail if any locked file is missing, modified, extra, locked signature is
+            invalid/untrusted, or unlocked
   audit     heuristic scan for prompt injection, exfiltration, dangerous commands, secrets
   allow     acknowledge one specific audit finding, bound to the locked hash
   upgrade   check for upstream changes, show diff + audit delta, optionally apply
   history   list recorded snapshots for locked skills
   rollback  restore a clean previous snapshot (default: the one before current)
-  test      run verify + frontmatter checks + audit + optional evals/run.{mjs,js,cjs}`;
+  test      run verify + signature + frontmatter checks + audit + optional evals
+  keygen    generate an Ed25519 signing keypair (private key under ~/.skilllocks/keys)
+  sign      sign locked skills whose files verify; trust is managed separately
+  trust     list, add, or remove publisher public keys in skilllocks.trust.json
+
+Signature options:
+  --require-signature  reject unsigned skills in verify and test
+  --key <file>         private key for sign (default: the only key in ~/.skilllocks/keys)
+`;
 }
 
 function projectRoot(flags) {
@@ -224,7 +266,9 @@ function cmdList(root) {
 
 function cmdVerify(root, flags) {
   const lock = loadLock(root);
-  const report = verifyLock(root, lock);
+  const report = verifyLock(root, lock, {
+    requireSignature: !!flags['require-signature'],
+  });
   if (flags.json) {
     console.log(JSON.stringify(report, null, 2));
     return report.ok ? 0 : 1;
@@ -235,7 +279,11 @@ function cmdVerify(root, flags) {
   }
   for (const r of report.skills) {
     if (r.problems.length === 0) {
-      console.log(`OK   ${r.name}`);
+      const signed =
+        r.signature && r.signature.signed && r.signature.valid && r.signature.trusted
+          ? ` (signed: ${shortKeyId(r.signature.keyId)})`
+          : '';
+      console.log(`OK   ${r.name}${signed}`);
     } else {
       console.log(`FAIL ${r.name}`);
       for (const p of r.problems) {
@@ -246,6 +294,129 @@ function cmdVerify(root, flags) {
   const failed = report.skills.filter((r) => r.problems.length > 0).length;
   console.log(`\n${report.skills.length - failed}/${report.skills.length} skills verified`);
   return report.ok ? 0 : 1;
+}
+
+function cmdKeygen(flags) {
+  const outDir = flags.out ? path.resolve(flags.out) : keyHome();
+  const info = generateKeypair({ outDir, force: !!flags.force });
+  if (flags.json) {
+    console.log(JSON.stringify({ ok: true, ...info }, null, 2));
+    return 0;
+  }
+  console.log(`generated ${info.algorithm} keypair`);
+  console.log(`  keyId:       ${info.keyId}`);
+  console.log(`  private key: ${info.privateKeyPath} (keep secret)`);
+  console.log(`  public key:  ${info.publicKeyPath}`);
+  console.log('');
+  console.log(`Next: sign a verified locked skill with \`skilllocks sign <skill> --key "${info.privateKeyPath}"\``);
+  console.log(`      then trust the public key with \`skilllocks trust add "${info.publicKeyPath}" --label "<who>"\``);
+  return 0;
+}
+
+function cmdSign(root, positional, flags) {
+  const lock = loadLock(root);
+  const names = positional.length ? positional : Object.keys(lock.skills).sort();
+  if (names.length === 0) {
+    console.log('no skills locked; run `skilllocks add <source>` first');
+    return 0;
+  }
+  for (const name of names) {
+    if (!(name in lock.skills)) throw new Error(`unknown skill: ${name}`);
+  }
+  const keyPath = flags.key ? path.resolve(flags.key) : findDefaultPrivateKey();
+  const key = loadPrivateKey(keyPath);
+  const signed = [];
+  for (const name of names) {
+    const entry = lock.skills[name];
+    const dir = path.join(skillsDir(root), name);
+    const problems = verifySkillDir(dir, entry);
+    if (problems.length > 0) {
+      const details = problems
+        .map((p) => `${p.type}${p.file ? `: ${p.file}` : ''}`)
+        .join(', ');
+      throw new Error(`cannot sign "${name}": locked files do not verify (${details})`);
+    }
+    entry.signature = signEntry(name, entry, key);
+    signed.push(name);
+  }
+  saveLock(root, lock);
+  for (const name of signed) {
+    ensureSnapshotForCurrent(root, name, lock.skills[name], path.join(skillsDir(root), name), 'sign');
+  }
+  if (flags.json) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          keyId: key.keyId,
+          signed,
+          signatures: signed.map((name) => ({
+            name,
+            signedAt: lock.skills[name].signature.signedAt,
+          })),
+        },
+        null,
+        2
+      )
+    );
+    return 0;
+  }
+  console.log(`signed ${signed.length} skill${signed.length === 1 ? '' : 's'} with ${key.keyId}`);
+  for (const name of signed) console.log(`  ${name}  (ed25519, ${shortKeyId(key.keyId)})`);
+  console.log('');
+  console.log(
+    'Trust is separate: review the public key, then run `skilllocks trust add <public-key-file> --label "<publisher>"`.'
+  );
+  return 0;
+}
+
+function cmdTrust(root, positional, flags) {
+  const action = positional[0] || 'list';
+  if (action === 'list') {
+    const keys = listTrustedKeys(root);
+    if (flags.json) {
+      console.log(JSON.stringify({ trustVersion: TRUST_VERSION, keys }, null, 2));
+      return 0;
+    }
+    if (keys.length === 0) {
+      console.log(`no trusted keys in ${TRUSTFILE}`);
+      return 0;
+    }
+    printTable(
+      keys.map((k) => [k.keyId, k.label || '-', k.algorithm, k.addedAt || '-']),
+      ['KEYID', 'LABEL', 'ALGORITHM', 'ADDED']
+    );
+    return 0;
+  }
+  if (action === 'add') {
+    const file = positional[1];
+    if (!file || positional.length !== 2) {
+      throw new Error('usage: skilllocks trust add <public-key.json> [--label <name>]');
+    }
+    const result = addTrustedKey(root, file, { label: flags.label });
+    if (flags.json) {
+      console.log(JSON.stringify({ ok: true, ...result, file: TRUSTFILE }, null, 2));
+      return 0;
+    }
+    console.log(`${result.added ? 'trusted' : 'already trusted'}: ${result.keyId}${result.label ? ` (${result.label})` : ''}`);
+    console.log(`  trust store: ${trustPath(root)}`);
+    console.log('  review and commit skilllocks.trust.json like code; anyone who can edit it can change trust');
+    return 0;
+  }
+  if (action === 'remove') {
+    const id = positional[1];
+    if (!id || positional.length !== 2) {
+      throw new Error('usage: skilllocks trust remove <keyId|prefix>');
+    }
+    const removed = removeTrustedKey(root, id);
+    if (flags.json) {
+      console.log(JSON.stringify({ ok: true, removed }, null, 2));
+      return 0;
+    }
+    console.log(`removed trusted key: ${removed}`);
+    return 0;
+  }
+  throw new Error('usage: skilllocks trust [list] | trust add <public-key.json> | trust remove <keyId|prefix>');
 }
 
 function cmdAudit(root, positional, flags) {
@@ -298,7 +469,7 @@ function cmdAudit(root, positional, flags) {
   return fail ? 1 : 0;
 }
 
-function evaluateSkill(root, name, entry, flags) {
+function evaluateSkill(root, name, entry, flags, trust) {
   const dir = path.join(skillsDir(root), name);
   const checks = [];
   const add = (ok, label, details = []) => checks.push({ ok, label, details });
@@ -309,6 +480,28 @@ function evaluateSkill(root, name, entry, flags) {
     'verify file hashes',
     ownProblems.map((p) => `${p.type}${p.file ? `: ${p.file}` : ''} — ${p.message}`)
   );
+
+  const signature = verifyEntrySignature(name, entry, trust, {
+    requireSignature: !!flags['require-signature'],
+  });
+  if (!signature.signed) {
+    const required = !!flags['require-signature'];
+    add(
+      !required,
+      required ? 'signature (required: unsigned)' : 'signature (unsigned; not required)',
+      signature.problems.map((p) => p.message)
+    );
+  } else {
+    const ok = signature.problems.length === 0;
+    const label = ok
+      ? `signature (ed25519 trusted ${shortKeyId(signature.keyId)})`
+      : `signature (${signature.valid ? 'valid but untrusted' : 'invalid'})`;
+    add(
+      ok,
+      label,
+      signature.problems.map((p) => `${p.type} — ${p.message}`)
+    );
+  }
 
   let meta = null;
   let metaProblems = [];
@@ -374,9 +567,10 @@ function cmdTest(root, positional, flags) {
   for (const name of names) {
     if (!(name in lock.skills)) throw new Error(`unknown skill: ${name}`);
   }
+  const trust = loadTrust(root);
   let failed = 0;
   for (const name of names) {
-    const result = evaluateSkill(root, name, lock.skills[name], flags);
+    const result = evaluateSkill(root, name, lock.skills[name], flags, trust);
     console.log(`${result.ok ? 'PASS' : 'FAIL'} ${name}`);
     for (const c of result.checks) {
       console.log(`  [${c.ok ? 'ok' : 'FAIL'}] ${c.label}`);
@@ -580,6 +774,11 @@ function printUpgradeResult(r) {
       console.log(`  - [${f.severity.toUpperCase()}] ${loc} [${f.rule}] ${f.message}`);
     }
   }
+  if (r.signatureCleared) {
+    console.log(
+      `  signature: previous signature does not cover the candidate; re-sign ${r.name} with \`skilllocks sign ${r.name}\` after applying`
+    );
+  }
   if (r.status === 'blocked') {
     console.log(`  blocked: ${r.blocking.length} new finding(s) need review; nothing was changed for this skill`);
   }
@@ -617,6 +816,7 @@ function cmdUpgrade(root, positional, flags) {
         status: 'error',
         version: oldEntry.version || '0.0.0',
         updateAvailable: !!prep.updateAvailable,
+        signatureCleared: !!prep.signatureCleared,
         applied: false,
         error: prep.error || null,
         diff: prep.diff || null,
@@ -761,6 +961,12 @@ export async function main(argv) {
       return cmdRollback(root, positional, flags);
     case 'test':
       return cmdTest(root, positional, flags);
+    case 'keygen':
+      return cmdKeygen(flags);
+    case 'sign':
+      return cmdSign(root, positional, flags);
+    case 'trust':
+      return cmdTrust(root, positional, flags);
     default:
       throw new Error(`unknown command "${command}"\n\n${usage()}`);
   }

@@ -642,3 +642,203 @@ test('tree diff handles binary and oversized files without dumping them', async 
   assert.ok(lines.includes('+BETA'));
   assert.ok(lines.includes('+delta'));
 });
+
+test('v0.3 Ed25519 signing, trust store, and tamper detection', async (t) => {
+  const root = tempProject(t);
+  const keyDir = path.join(root, '.keys');
+  const lockFile = path.join(root, 'skills.lock.json');
+
+  let res = await run(root, 'init');
+  assert.equal(res.status, 0);
+  res = await run(root, 'add', DEMO);
+  assert.equal(res.status, 0, res.stderr);
+
+  res = await run(root, 'verify', '--json');
+  assert.equal(res.status, 0, res.stdout);
+  assert.equal(JSON.parse(res.stdout).skills[0].signature.signed, false);
+  res = await run(root, 'verify', '--require-signature', '--json');
+  assert.equal(res.status, 1);
+  assert.deepEqual(JSON.parse(res.stdout).skills[0].problems.map((p) => p.type), ['unsigned']);
+
+  res = await run(root, 'keygen', '--out', keyDir, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  const key = JSON.parse(res.stdout);
+  assert.match(key.keyId, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(key.algorithm, 'ed25519');
+  assert.ok(fs.existsSync(key.privateKeyPath));
+  assert.ok(fs.existsSync(key.publicKeyPath));
+  assert.equal(JSON.parse(fs.readFileSync(key.publicKeyPath, 'utf8')).keyId, key.keyId);
+
+  res = await run(root, 'sign', 'demo-changelog', '--key', key.privateKeyPath, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual(JSON.parse(res.stdout).signed, ['demo-changelog']);
+  let lock = readLock(root);
+  const sig = lock.skills['demo-changelog'].signature;
+  assert.equal(sig.format, 'skilllocks-signature-v1');
+  assert.equal(sig.algorithm, 'ed25519');
+  assert.equal(sig.keyId, key.keyId);
+  assert.equal(sig.publicKey, key.publicKey);
+  assert.equal(Buffer.from(sig.signature, 'base64').length, 64);
+
+  // A cryptographically valid signature from a key that is not in the trust
+  // store is not enough: trust has to be granted out-of-band.
+  res = await run(root, 'verify', '--json');
+  assert.equal(res.status, 1, res.stdout);
+  let report = JSON.parse(res.stdout);
+  assert.deepEqual(report.skills[0].problems.map((p) => p.type), ['untrusted-key']);
+  assert.deepEqual(report.skills[0].signature, {
+    signed: true,
+    valid: true,
+    trusted: false,
+    keyId: key.keyId,
+  });
+  res = await run(root, 'test', 'demo-changelog', '--strict');
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /signature \(valid but untrusted\)/);
+
+  res = await run(root, 'trust', 'add', key.publicKeyPath, '--label', 'Test Publisher', '--json');
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(JSON.parse(res.stdout).added, true);
+  res = await run(root, 'trust', 'list', '--json');
+  assert.equal(JSON.parse(res.stdout).keys.length, 1);
+  assert.equal(JSON.parse(res.stdout).keys[0].label, 'Test Publisher');
+  assert.ok(fs.existsSync(path.join(root, 'skilllocks.trust.json')));
+
+  res = await run(root, 'verify', '--require-signature', '--json');
+  assert.equal(res.status, 0, res.stdout);
+  report = JSON.parse(res.stdout);
+  assert.equal(report.skills[0].signature.trusted, true);
+  assert.deepEqual(report.skills[0].problems, []);
+  res = await run(root, 'test', 'demo-changelog', '--strict', '--require-signature');
+  assert.equal(res.status, 0, res.stdout);
+  assert.match(res.stdout, /signature \(ed25519 trusted sha256:/);
+
+  // The signature binds version/integrity/file hashes, so changing the version
+  // in the lockfile alone is caught even though the tree hash still matches.
+  const original = fs.readFileSync(lockFile, 'utf8');
+  const tampered = JSON.parse(original);
+  tampered.skills['demo-changelog'].version = '9.9.9';
+  fs.writeFileSync(lockFile, `${JSON.stringify(tampered, null, 2)}\n`, 'utf8');
+  res = await run(root, 'verify', '--json');
+  assert.equal(res.status, 1);
+  report = JSON.parse(res.stdout);
+  assert.deepEqual(report.skills[0].problems.map((p) => p.type), ['signature-invalid']);
+  assert.match(report.skills[0].problems[0].message, /signature does not match/);
+  fs.writeFileSync(lockFile, original, 'utf8');
+  res = await run(root, 'verify', '--require-signature');
+  assert.equal(res.status, 0, res.stdout);
+
+  // Removing trust makes the same signature untrusted again.
+  res = await run(root, 'trust', 'remove', key.keyId.slice(7, 15), '--json');
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(JSON.parse(res.stdout).removed, key.keyId);
+  res = await run(root, 'verify');
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /untrusted-key/);
+  res = await run(root, 'trust', 'remove', 'deadbeef');
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /unknown trusted key/);
+});
+
+test('v0.3 unsigned policy and sign refuses tampered skills', async (t) => {
+  const root = tempProject(t);
+  const keyDir = path.join(root, '.keys');
+  let res = await run(root, 'init');
+  assert.equal(res.status, 0);
+  res = await run(root, 'add', DEMO);
+  assert.equal(res.status, 0, res.stderr);
+
+  // Unsigned skills remain accepted by default for backward compatibility.
+  res = await run(root, 'verify');
+  assert.equal(res.status, 0, res.stdout);
+  assert.match(res.stdout, /1\/1 skills verified/);
+  res = await run(root, 'verify', '--require-signature');
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /unsigned/);
+  res = await run(root, 'test', '--require-signature');
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /signature \(required: unsigned\)/);
+
+  res = await run(root, 'keygen', '--out', keyDir, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  const key = JSON.parse(res.stdout);
+  fs.appendFileSync(path.join(root, 'skills', 'demo-changelog', 'SKILL.md'), '\nlocal tamper\n');
+  res = await run(root, 'sign', 'demo-changelog', '--key', key.privateKeyPath);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /cannot sign "demo-changelog": locked files do not verify \(modified: SKILL\.md\)/);
+  assert.equal(readLock(root).skills['demo-changelog'].signature, undefined);
+
+  // Invalid public key files and malformed trust stores are rejected.
+  const badKey = path.join(root, 'bad-key.json');
+  fs.writeFileSync(badKey, JSON.stringify({ publicKey: 'not-base64!!' }), 'utf8');
+  res = await run(root, 'trust', 'add', badKey);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /public key is not valid base64/);
+  fs.writeFileSync(path.join(root, 'skilllocks.trust.json'), '{broken json', 'utf8');
+  res = await run(root, 'verify');
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /cannot parse skilllocks\.trust\.json/);
+});
+
+test('v0.3 upgrade clears signatures on content changes and rollback restores them', async (t) => {
+  const root = tempProject(t);
+  const upstreamRoot = tempProject(t);
+  const keyDir = path.join(root, '.keys');
+  writeSkill(upstreamRoot, 'up-skill', 'name: up-skill\ndescription: upgrade target\nversion: 1.0.0', 'Safe helper v1.');
+
+  let res = await run(root, 'init');
+  assert.equal(res.status, 0);
+  res = await run(root, 'add', upstreamRoot, '--path', 'up-skill', '--name', 'up-skill');
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(root, 'keygen', '--out', keyDir, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  const key = JSON.parse(res.stdout);
+  res = await run(root, 'sign', 'up-skill', '--key', key.privateKeyPath);
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(root, 'trust', 'add', key.publicKeyPath, '--label', 'Upstream');
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(root, 'verify', '--require-signature');
+  assert.equal(res.status, 0, res.stdout);
+  const originalSignature = readLock(root).skills['up-skill'].signature;
+
+  writeSkill(upstreamRoot, 'up-skill', 'name: up-skill\ndescription: upgrade target\nversion: 1.1.0', 'Safe helper v2.');
+  res = await run(root, 'upgrade', 'up-skill', '--check', '--json');
+  assert.equal(res.status, 0, res.stdout);
+  let report = JSON.parse(res.stdout);
+  assert.equal(report.results[0].status, 'update-available');
+  assert.equal(report.results[0].signatureCleared, true);
+  // Checking never rewrites the signed lock entry.
+  res = await run(root, 'verify', '--require-signature');
+  assert.equal(res.status, 0, res.stdout);
+
+  res = await run(root, 'upgrade', 'up-skill', '--apply', '--yes', '--json');
+  assert.equal(res.status, 0, res.stdout);
+  report = JSON.parse(res.stdout);
+  assert.equal(report.results[0].status, 'updated');
+  assert.equal(report.results[0].signatureCleared, true);
+  let lock = readLock(root);
+  assert.equal(lock.skills['up-skill'].version, '1.1.0');
+  assert.equal(lock.skills['up-skill'].signature, undefined);
+  res = await run(root, 'verify', '--require-signature', '--json');
+  assert.equal(res.status, 1);
+  assert.deepEqual(JSON.parse(res.stdout).skills[0].problems.map((p) => p.type), ['unsigned']);
+  res = await run(root, 'test', 'up-skill', '--require-signature');
+  assert.equal(res.status, 1);
+  assert.match(res.stdout, /signature \(required: unsigned\)/);
+
+  // The new content has to be signed explicitly.
+  res = await run(root, 'sign', 'up-skill', '--key', key.privateKeyPath);
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(root, 'test', 'up-skill', '--strict', '--require-signature');
+  assert.equal(res.status, 0, res.stdout);
+
+  // Rolling back restores the old signed snapshot, not just the old files.
+  res = await run(root, 'rollback', 'up-skill', '--json');
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(JSON.parse(res.stdout).to.version, '1.0.0');
+  lock = readLock(root);
+  assert.equal(lock.skills['up-skill'].version, '1.0.0');
+  assert.deepEqual(lock.skills['up-skill'].signature, originalSignature);
+  res = await run(root, 'test', 'up-skill', '--strict', '--require-signature');
+  assert.equal(res.status, 0, res.stdout);
+});

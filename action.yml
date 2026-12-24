@@ -12,6 +12,10 @@ inputs:
     description: 'Treat medium audit findings as errors (true/false)'
     required: false
     default: 'false'
+  require-signature:
+    description: 'Require every locked skill to have a valid trusted Ed25519 signature (true/false)'
+    required: false
+    default: 'false'
   node-version:
     description: 'Node.js version to install'
     required: false
@@ -27,10 +31,14 @@ runs:
       env:
         SKILLLOCKS_INPUT_CWD: ${{ inputs.cwd }}
         SKILLLOCKS_INPUT_STRICT: ${{ inputs.strict }}
+        SKILLLOCKS_INPUT_REQUIRE_SIGNATURE: ${{ inputs.require-signature }}
       run: |
         set -euo pipefail
         args=(--cwd "$SKILLLOCKS_INPUT_CWD" test)
         if [ "$SKILLLOCKS_INPUT_STRICT" = "true" ]; then
           args+=(--strict)
+        fi
+        if [ "$SKILLLOCKS_INPUT_REQUIRE_SIGNATURE" = "true" ]; then
+          args+=(--require-signature)
         fi
         node "$GITHUB_ACTION_PATH/bin/skilllocks.js" "${args[@]}"
