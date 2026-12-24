@@ -3,6 +3,8 @@
 本文件记录 `skilllocks` v0.1.0 发布到 GitHub 与 npm 的可复跑流程。仓库已包含 CI workflow、composite GitHub Action、测试、审计报告与发布文案。
 
 > 命名说明：项目最初叫 `skillpack`，发布前检查发现 npm 上已有同名包（`skillpack@0.1.3`），因此发布名改为 `skilllocks`（npm 与 GitHub 均未占用）。CLI 命令、包名、仓库名统一为 `skilllocks`。
+>
+> 状态：**v0.1.0 已发布**（GitHub 仓库与 npm 包均已上线，CI 在 Node 20/22/24 通过）。首次 npm 发布通过 staged publishing 完成：注册表先出现 `0.0.0-stage` 占位版本，批准后 `latest` 指向 `0.1.0`。
 
 ## 0. 发布前状态检查
 

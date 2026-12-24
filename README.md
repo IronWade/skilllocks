@@ -1,10 +1,15 @@
 # skilllocks
 
+[![npm version](https://img.shields.io/npm/v/skilllocks.svg)](https://www.npmjs.com/package/skilllocks)
+[![CI](https://github.com/IronWade/skilllocks/actions/workflows/ci.yml/badge.svg)](https://github.com/IronWade/skilllocks/actions/workflows/ci.yml)
+[![node](https://img.shields.io/node/v/skilllocks.svg)](https://www.npmjs.com/package/skilllocks)
+[![license](https://img.shields.io/npm/l/skilllocks.svg)](LICENSE)
+
 > Agent Skills 的 lockfile、完整性校验、安全审计与回归评测 —— 在你把 skill 交给 Agent 之前，先把供应链管住。
 
 `skilllocks` 是一个零运行时依赖的 Node.js CLI（Node ≥ 20）。它把散落在 git 仓库、聊天记录和网盘里的 Agent Skill 文件夹，变成可锁定、可验证、可审计、可评测的包。
 
-> 状态：v0.1.0 发布物料已准备完成（CI workflow 与 composite Action 见仓库，发布步骤见 [docs/RELEASE.md](docs/RELEASE.md)）；npm 发布前请使用下方本地安装方式。
+> 状态：v0.1.0 已发布到 [npm](https://www.npmjs.com/package/skilllocks) 与 [GitHub](https://github.com/IronWade/skilllocks)。
 
 ```bash
 skilllocks add https://github.com/acme/skills --path skills/code-review
@@ -25,15 +30,11 @@ Agent Skill 不是普通文档，而是**会被 Agent 当成指令执行的内�
 
 ## 安装
 
-当前版本 v0.1.0 正在准备发布。发布前，在仓库里本地链接或打包安装：
-
 ```bash
-cd skilllocks
-npm link          # 之后可直接使用 skilllocks 命令
-# 或者：
-npm pack
-npm install -g ./skilllocks-0.1.0.tgz
+npm install -g skilllocks
 ```
+
+要求：Node.js ≥ 20；从 git 地址添加 skill 时需要本机有 `git`。
 
 也可以不安装，直接运行：
 
@@ -41,9 +42,13 @@ npm install -g ./skilllocks-0.1.0.tgz
 node bin/skilllocks.js --help
 ```
 
-要求：Node.js ≥ 20；从 git 地址添加 skill 时需要本机有 `git`。
+从源码开发时：
 
-发布到 npm 后可直接 `npm install -g skilllocks`（若包名有变，以 npm 页面为准）。
+```bash
+git clone https://github.com/IronWade/skilllocks.git
+cd skilllocks
+npm link
+```
 
 ## 快速开始
 
@@ -57,7 +62,7 @@ skilllocks audit
 skilllocks test
 ```
 
-在 CI 中可直接使用仓库自带的 composite Action（`IronWade` 换成你的 GitHub 用户名或组织；首次 push 后生效）：
+在 CI 中可直接使用仓库自带的 composite Action：
 
 ```yaml
 - uses: actions/checkout@v4
@@ -184,7 +189,7 @@ skill 可以在 `evals/run.mjs`、`evals/run.js` 或 `evals/run.cjs` 提供自�
 
 ```bash
 npm test                                   # 9 个端到端用例
-node --check src/cli.js
+npm run lint
 node bin/skilllocks.js --help
 ```
 

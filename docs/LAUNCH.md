@@ -1,4 +1,4 @@
-# 发布文案（发布前把链接和安装说明替换为真实值）
+# 发布文案
 
 ## 中文版（V2EX / 掘金 / 即刻长文）
 
@@ -15,7 +15,7 @@
 还有一个小心思：审计不做「一看到 `Do not tell the user` 就报警」的傻事。我们拿两个真实仓库的 **20 个社区 skill** 跑了一遍：修之前 11 high + 5 medium，逐条看上下文后发现全是文档/测试里的禁止句、反例、占位 key 和 BOM；修掉上下文误报后是 **1 high + 0 medium**，唯一剩下的是官方文档里真实的 `curl … | sh` 安装命令，保留 high 让人决定。报告在仓库 `docs/AUDIT-REPORT.md`。
 
 ```bash
-npm install -g skilllocks   # 发布后
+npm install -g skilllocks
 skilllocks init
 skilllocks add /path/to/your-skill
 skilllocks verify
@@ -29,7 +29,7 @@ skilllocks test
 
 想请你帮两个忙：
 - 拿你项目里的真实 skill 跑一下 `skilllocks audit --json`，把误报上下文（脱敏）丢到 Issues；
-- 告诉我你更想要 `upgrade --check` 先展示什么。源码/Issues：<填入 GitHub 链接>；npm：<填入链接>。Apache-2.0。
+- 告诉我你更想要 `upgrade --check` 先展示什么。源码/Issues：https://github.com/IronWade/skilllocks ；npm：https://www.npmjs.com/package/skilllocks 。Apache-2.0。
 
 ---
 
@@ -52,4 +52,4 @@ Limits, stated plainly: audit is heuristic evidence, not a sandbox or guarantee;
 
 v0.2 plan: safe updates first — `upgrade --check` resolves upstream into a temp dir, shows a file-level diff and audit delta; `--apply` requires confirmation and keeps a rollback snapshot; then signatures. Feedback wanted: what would you want `upgrade --check` to show? Try it on your own skills and file audit false positives with redacted context.
 
-Install after publish: `npm install -g skilllocks` · Repo: https://github.com/IronWade/skilllocks · Apache-2.0.
+Install: `npm install -g skilllocks` · Repo: https://github.com/IronWade/skilllocks · Apache-2.0.
