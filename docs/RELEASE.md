@@ -1,6 +1,8 @@
 # skilllocks 发布清单（v0.2.0）
 
-本文件记录 `skilllocks` v0.2.0 发布到 GitHub 与 npm 的可复跑流程。v0.1.0 已上线；v0.2.0 发布状态以 npm 与 GitHub 页面为准。
+本文件记录 `skilllocks` v0.2.0 发布到 GitHub 与 npm 的可复跑流程。
+
+> 发布状态（2026-12-24）：v0.2.0 已发布。GitHub Release：<https://github.com/IronWade/skilllocks/releases/tag/v0.2.0>；npm `latest`：`0.2.0`（integrity `sha512-GSPMHNrQKzUNQNti8B0EYf6RJueuptzJb9qKPTmPtjiDiCDjOEGdddscSBQiaAID+K8W684vijlQ58Y4+daB0w==`，shasum `b4c91e145d318bcbdb7a42586f9a5fbc885c57fc`）。已用官方 registry 隔离安装并冒烟验证 `init → add → test --strict → upgrade --check → upgrade --apply --yes → history → rollback → test --strict`。
 
 > 命名说明：项目最初叫 `skillpack`，发布前检查发现 npm 上已有同名包（`skillpack@0.1.3`），因此发布名改为 `skilllocks`。CLI 命令、包名、仓库名统一为 `skilllocks`。
 >
