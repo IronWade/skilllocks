@@ -2,18 +2,18 @@
 
 本文件记录 `skilllocks` v0.4.0 发布到 GitHub 与 npm 的可复跑流程。
 
-> 发布状态（2026-12-24）：**准备发布 v0.4.0**。已发布版本：v0.1.0、v0.2.0、v0.3.0。
+> 发布状态（2026-12-24）：**v0.4.0 已发布**。已发布版本：v0.1.0、v0.2.0、v0.3.0、v0.4.0。
 >
-> 已发布版本存档（2026-12-24）：
+> 发布结果（2026-12-24）：
+> - GitHub Release：<https://github.com/IronWade/skilllocks/releases/tag/v0.4.0>（tag `v0.4.0` → commit `7797253`）；CI 在 Node 20/22/24 上通过（run `51537517202`）。
+> - npm `latest` = `0.4.0`（stage id `77853c42-e916-4908-a229-ad45f097e544`，网页 2FA 批准成功）：`integrity` = `sha512-UzVKoivei4G6CvaNiWxrKOUxOFR64DWaVj/QfcjKESiwFM2PJyMmwaiioAeGsIAG4gw3AAcruxGs6eZwNC7Z9w==`，`shasum` = `877bf41b9e6482b4c3aa310aec1249a709dc0c38`，32 files。
+> - 隔离安装冒烟（来自官方 registry 的 `skilllocks@0.4.0`，使用隔离 prefix 与全新缓存）：`skilllocks --version` = `0.4.0`；`init` / `add examples/demo-skill` 成功；复制示例策略与 `team-rules.mjs` 后 `policy` 显示 team policy、1 个插件（TEAM-PROD-DEPLOY / TEAM-TODO / TEAM-LONG-LINE）与 11 个生效规则；`test --strict --sarif reports/test.sarif` 通过 1/1；`audit --sarif reports/audit.sarif` 0 findings；`upgrade --check --sarif reports/upgrade.sarif` 为 UP-TO-DATE；三份 SARIF 均为 `version: 2.1.0`、`properties.ok: true`、`resultCount: 0`；`policy --json` 包含生效策略、插件与规则描述。临时安装/冒烟目录均在 `.audit-lab/`，未提交。
+>
+> 历史版本存档（2026-12-24）：
 > - v0.3.0：GitHub Release <https://github.com/IronWade/skilllocks/releases/tag/v0.3.0>（tag → commit `c707fb3`）；npm `latest` = `0.3.0`（stage id `2ac5b496-c4b2-4512-84ce-f48d46c008b8`），`integrity` = `sha512-076jAtCmztJ2DAQL1Yx9brWzuQzF9P+fSWlLVem+51vIhzPsY+EY4goN+Naa0SleGDc0Dfh7KjqwpCYyr/QaIg==`，`shasum` = `e8641333e00b73a5971cada689b29175d1498924`；隔离安装后 `test --strict`、签名/信任/`--require-signature` 冒烟全部通过。
 > - v0.2.0：GitHub Release <https://github.com/IronWade/skilllocks/releases/tag/v0.2.0>；npm `latest` = `0.2.0`，`integrity` = `sha512-GSPMHNrQKzUNQn0bc7P6mMOvMnuv7o5+9PvFQtzRfxFb8TxFWjlQ58Y4+daB0w==`，`shasum` = `b4c91e145d318bcbdb7a42586f9a5fbc885c57fc`。
 > - v0.1.0：GitHub Release <https://github.com/IronWade/skilllocks/releases/tag/v0.1.0>；npm `0.1.0`，`integrity` = `sha512-bLqJP4FfBceY4q6fu5pBKQ+hHpEHBHfqbyO+Scwg940dAV8gCAB7P4Q6Jr1kD4JwcPV7eLsQwTc/D0Ers63WbA==`。
 >
-> v0.4.0 发布结果（发布后回填）：
-> - GitHub Release：待发布；CI：待确认。
-> - npm `latest`、`integrity`、`shasum`、stage id、批准结果：待发布。
-> - 隔离安装冒烟结果：待执行。
-
 > 命名说明：项目最初叫 `skillpack`，发布前检查发现 npm 上已有同名包（`skillpack@0.1.3`），因此发布名改为 `skilllocks`。CLI 命令、包名、仓库名统一为 `skilllocks`。
 >
 > npm 发布流程备忘：npm 对新包/重要版本使用 **staged publishing**。`latest` 只在 stage 批准后指向正式版本；npm 11.12 自带的 CLI 没有 `stage` 子命令，可用 `npx --yes npm@11.21.3 stage ...`。`stage approve` 在非交互终端可能返回 `EOTP`，此时打开 <https://www.npmjs.com/settings/n872037965/staged-packages> 在网页批准（需要 2FA）。批准前可用 `stage view` 或下载 stage tarball 检查内容。
