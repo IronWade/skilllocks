@@ -1,6 +1,6 @@
 # skilllocks 产品说明（PRD）
 
-> 版本：v0.3 · 2026-12-24 · 状态：v0.1.0、v0.2.0、v0.3.0 已发布；v0.3.0 发布者签名与信任根已交付并完成 registry 冒烟验证
+> 版本：v0.4 · 2026-12-24 · 状态：v0.1.0、v0.2.0、v0.3.0 已发布；v0.4.0 团队策略、审计插件与 SARIF 已实现并通过本地测试，发布流程见 RELEASE.md
 
 ## 1. 一句话
 
@@ -25,7 +25,7 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 | npm / pnpm | JS 包管理、lockfile | 不理解 `SKILL.md`、指令安全、提示词注入；需要 registry/包结构 |
 | 客户端 skill manager | 本地发现、启用/禁用 | 厂商绑定；通常不做哈希、审计、回归评测 |
 | 代码/依赖安全扫描器 | CVE、代码规则 | 不扫描自然语言指令中的隐藏指令与越权语义 |
-| **skilllocks** | 统一 open lockfile + 完整性校验 + Ed25519 发布者签名与项目信任根 + 指令级审计 + 自带评测 runner + 升级前 diff/回滚 + CI 友好 | 不提供 registry/远程发现；签名是可选能力，默认不强制 |
+| **skilllocks** | 统一 open lockfile + 完整性校验 + Ed25519 发布者签名与项目信任根 + 指令级审计（可提交的团队策略与插件）+ 自带评测 runner + 升级前 diff/回滚 + SARIF/CI 友好 | 不提供 registry/远程发现；签名是可选能力，默认不强制 |
 
 **楔子**：一个格式开放、零依赖、任何 Agent 客户端都能消费的 `skills.lock.json` + 最有价值的官方审计规则包。
 
@@ -77,7 +77,7 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 - registry/远程发现/自动跟随上游、后台自动更新；
 - 升级时自动运行评测（用户更新后自行 `skilllocks test`）；
 - 并发锁、多项目共享历史、远程历史同步；
-- 机器可读的 allow 策略文件 / 团队策略（open-core 候选）。
+- 机器可读的 allow 策略文件 / 团队策略（已在 v0.4 以开源 `skilllocks.policy.json` 交付）。
 
 ## 5.2 v0.3 已交付：发布者签名与信任根
 
@@ -97,6 +97,27 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 - 不做身份注册、信任发现、密钥撤销列表、透明日志、可信时间戳、密钥轮换协议或门限签名；从 trust store 移除公钥后旧签名不再受信，但不追溯阻止已应用内容。
 - 不加密私钥（文件权限 `0600` 依赖 OS 与用户自行保护）；不改变默认兼容策略（未签名仍放行，除非显式 `--require-signature`）。
 - 签名不替代审计、评测或沙箱；能同时改写锁文件与 trust store 的攻击者仍不受本地校验约束，必须通过独立可信渠道核对 `keyId`。
+
+## 5.3 v0.4 已交付：团队策略、审计插件与 SARIF
+
+**问题**：每个团队的"必须拦截"标准不同：有的只要 high 失败，有的要 medium；有的要禁用某条误报规则，有的要给内置规则改级或加入自己领域（部署命令、内部 ticket、数据字段）的检查；CI 需要 SARIF 才能把结果送进 GitHub code scanning。把这些写死在 CLI 参数里既不可提交、也不可评审。
+
+**做**
+
+- 团队策略 `skilllocks.policy.json`（`policyVersion: 1`）：`description`、`failOn`（`high` 默认/`medium`/`low`/`info`/`none`）、`requireSignature`（默认 `false`）、`disabledRules`、`ruleSeverities`、`plugins`（相对项目根，不允许越界/绝对路径）。默认文件在项目根存在即自动启用；`--policy <file>` 显式覆盖并相对项目根解析。未知字段、错误版本/类型、未知规则 id、越界路径、坏插件均直接失败。
+- `policy [--policy <file>] [--strict] [--json]`：展示生效策略、来源、`failOn`、是否强制签名、禁用/调级、插件与生效规则列表；`--strict` 只把阈值收紧到至少 `medium`。
+- 策略接入 `audit`/`test`/`verify`/`allow`/`upgrade`：`failOn` 决定 audit/test 失败与 upgrade 阻断；`requireSignature` 与 `--require-signature` 取逻辑或；规则增删改级同步作用于 allow 匹配、audit 输出、SARIF 与升级审计增量。
+- 审计插件（ESM）：默认导出规则数组或 `{name?, rules}`；规则含 `id`、`severity`（high/medium/low/info）、`message` 与恰好一种匹配方式：`pattern`（+ 可选 `flags` i/m/s/u）、`re`（禁止 g/y）、`test(line, ctx)`（返回 `true`/非空字符串/假值）。`ctx` 为 `{skill, file, line, raw, decoded}`，`line` 是 1 起始行号，`raw` 为原始行，`decoded` 为控制字符可见化文本。与内置或其他插件规则冲突、重复 id、空插件等 fail-closed；finding JSON 带 `plugin` 字段。
+- SARIF 2.1.0：`verify`/`audit`/`test`/`upgrade` 均支持 `--sarif <file>`，通过或失败都写出报告，退出码/文本/`--json` 行为不变。报告含 tool driver（name/version/informationUri/去重 rules）、invocations executionSuccessful、properties ok/resultCount、相对 URI（`skills/<name>/<file>`、`%SRCROOT%`、URI 编码）、行号与 snippet、`partialFingerprints["skilllocks/v1"]`（SHA-256）。级别映射 high→error、medium→warning、low/info→note；verify 为 `VERIFY-<TYPE>`，test frontmatter 为 `TEST-FRONTMATTER`、评测为 `TEST-EVAL`，upgrade 新增阻断为规则 id、错误为 `UPGRADE-ERROR`。
+- composite Action 新输入 `policy`、`upgrade-check`（只读，默认 false）、`sarif-file`、`upload-sarif`（默认 false，需要 `security-events: write`），新输出 `sarif-file`；README 增补策略、插件、SARIF 与 CI 示例；`examples/policy/` 提供可直接复制的策略与插件示例。
+- 测试新增 3 个端到端用例，总数 20（本机 19 通过 + 1 个 git 传输用例在沙箱中自动跳过）。
+
+**明确不做 / 边界**
+
+- 插件是任意 JS，在 CLI 进程内以当前用户权限执行；策略文件与插件必须由团队审查信任，绝不从不可信 skill 包自动加载。插件不提供沙箱、不自动执行评测、不调用 LLM。
+- 策略不支持按 skill 覆盖、远程继承、签名或规则包依赖解析；不支持从插件提升为内置规则。
+- SARIF 只是结果转换，`ok`/`executionSuccessful` 反映策略门禁而非安全证明；上传 code scanning 的权限与告警可见性由仓库管理员负责。
+- Marketplace 正式上架需在 GitHub 网页端完成，代码/发布流程不能替代人工确认。
 
 ## 6. 关键设计决策
 
@@ -120,6 +141,11 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 | 签名可选、信任显式且信任库独立 | 旧锁文件与未签名项目无需迁移；`sign` 不等于受信，`trust add` 是明确的人工信任决定，trust store 可随仓库评审。 |
 | 已签但无效/不受信任 fail-closed，未签默认兼容 | 只在明确要求 `--require-signature` 时强制覆盖所有 skill；但任何看起来已签名的条目必须真正通过密码学与信任校验，避免「假签名」蒙混。 |
 | 升级只在载荷未变时保留签名，回滚恢复原签名 | 签名是发布者对特定内容载荷的认可，不能自动继承到新内容；回滚到被签名过的旧状态应能重新验证。 |
+| 策略默认兼容、存在即启用、未知字段报错 | 无策略的旧项目行为完全不变；一旦团队提交策略，希望门禁与 CI 可复现，拼写错误必须显式失败而非静默放宽。 |
+| 策略文件随仓库提交、插件为本地 ESM | 与代码一样走 PR 评审、可审计、零依赖；插件用动态 `import()` 直接加载项目模块，不引入 npm 依赖或子进程执行通道。 |
+| 插件规则与内置规则共用审计/allow/SARIF 管线 | 团队规则不是二等公民：同样参与扫描、精确 allow、升级增量阻断与标准告警；`ctx.line` 保持 1 起始行号语义便于定位。 |
+| SARIF 单独文件输出、退出码不变 | 现有脚本和 `--json` 消费者不受影响；即使门禁失败也写出报告供 code scanning 展示，CI 失败时仍能看到证据。 |
+| 上传 code scanning 设为 Action 可选输入（默认 false） | 避免无意中要求 `security-events: write` 或把告警暴露到未预期的仓库可见性；需要时显式开启。 |
 
 ## 7. 成功指标（发布后 30 天）
 
@@ -140,7 +166,7 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 ## 9. 商业模式（后续，不阻塞 v0.1）
 
 - 开源核心（Apache-2.0）+ 采用率优先；
-- open-core：团队策略包（`audit --policy`、白名单/黑名单规则、SARIF）、私有 registry/托管、SSO、审计日志、签名密钥托管；
+- open-core：私有 registry/托管、SSO、审计日志、签名密钥托管、远程策略/规则包分发（开源核心已包含本地团队策略、插件与 SARIF）；
 - 企业版售卖对象：已经用 Agent 处理内部代码/数据的平台团队；
 - 暂不做：交易抽成、付费墙式社区。
 
@@ -162,4 +188,5 @@ Skill 正在成为 Agent 的能力分发单位（Anthropic Agent Skills 规范�
 - **M3（已完成）**：GitHub Action、真实 20 skill 兼容性测试报告、`upgrade --check/--apply`、`allow`。
 - **M4（v0.2 已完成）**：版本历史与回滚、安全增量升级、14 个端到端用例（本沙箱 13 通过 + 1 git 传输用例自动跳过）。
 - **M5（v0.3 已完成）**：Ed25519 发布者签名与项目级信任根（`keygen`/`sign`/`trust`/`--require-signature`、升级/回滚签名语义、Action `require-signature` 输入）、3 个新端到端用例（共 17 个，本沙箱 16 通过 + 1 git 传输用例自动跳过）。
-- **M6（后续）**：v0.4 SARIF、GitHub Action Marketplace 上架、审计规则插件化、可提交的团队策略文件。
+- **M6（已完成）**：v0.4 可提交的团队策略文件、审计规则插件化、SARIF 2.1.0 输出与 composite Action 新输入；测试 20 个（19 通过 + 1 个 git 传输用例在沙箱跳过）。GitHub Marketplace 上架仍需网页端操作。
+- **M7（后续）**：v0.5 轻量 registry 协议与只读索引、CI 缓存与离线 mirror。

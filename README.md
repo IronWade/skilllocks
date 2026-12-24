@@ -5,7 +5,7 @@
 [![node](https://img.shields.io/node/v/skilllocks.svg)](https://www.npmjs.com/package/skilllocks)
 [![license](https://img.shields.io/npm/l/skilllocks.svg)](LICENSE)
 
-> Agent Skills 的 lockfile、完整性校验、Ed25519 发布者签名、安全审计、回归评测与可回滚更新 —— 在你把 skill 交给 Agent 之前，先把供应链管住。
+> Agent Skills 的 lockfile、完整性校验、Ed25519 发布者签名、安全审计（团队策略 + 插件）、回归评测、可回滚更新与 SARIF 输出 —— 在你把 skill 交给 Agent 之前，先把供应链管住。
 
 `skilllocks` 是一个零运行时依赖的 Node.js CLI（Node ≥ 20）。它把散落在 git 仓库、聊天记录和网盘里的 Agent Skill 文件夹，变成可锁定、可验证签名、可审计、可评测、可安全升级的包。
 
@@ -19,6 +19,8 @@ skilllocks trust add  # 把核对过的发布者公钥加入项目 trust store
 skilllocks audit      # 提示词注入 / 数据外泄 / 危险命令 / 硬编码密钥
 skilllocks test       # 完整性 + frontmatter + 审计 + skill 自带评测
 skilllocks upgrade    # 默认只检查：上游 diff + 审计增量，不修改任何文件
+skilllocks policy     # 查看生效的团队策略、已加载插件与生效规则（v0.4）
+skilllocks audit --sarif skilllocks.sarif   # 生成 SARIF 2.1.0，供 GitHub code scanning 消费（v0.4）
 ```
 
 ## 为什么做这个
@@ -64,18 +66,33 @@ skilllocks list
 skilllocks verify
 skilllocks audit
 skilllocks test
+
+# 可选：生成 SARIF 报告（不改变退出码语义）
+skilllocks audit --sarif reports/skilllocks.sarif
 ```
 
 在 CI 中可直接使用仓库自带的 composite Action：
 
 ```yaml
-- uses: actions/checkout@v4
-- uses: IronWade/skilllocks@v0.3.0
-  with:
-    cwd: .
-    strict: true
-    require-signature: true   # 可选：CI 强制所有已锁定 skill 都由受信任公钥签名
+permissions:
+  contents: read
+  security-events: write   # 仅上传 SARIF 时需要
+jobs:
+  skills:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: IronWade/skilllocks@v0.4.0
+        with:
+          cwd: .
+          strict: true
+          require-signature: true   # 可选：CI 强制所有已锁定 skill 都由受信任公钥签名
+          policy: skilllocks.policy.json   # 可选：默认自动读取项目根下的同名文件
+          upgrade-check: true             # 可选：额外只读检查上游 diff 与新增审计发现
+          upload-sarif: true              # 可选：把 test 的 SARIF 上传到 GitHub code scanning
 ```
+
+Action 会运行 `test`（verify + 签名 + frontmatter + audit/policy + 自带评测）。`upload-sarif: true` 需要工作流的 `security-events: write` 权限；`upgrade-check: true` 只会运行 `upgrade --check`，不会修改仓库。也可以只传 `sarif-file: path/to.sarif` 把报告写到指定文件而不上传。
 
 从 git 仓库添加（`--path` 指向仓库中的 skill 目录；不传时会自动在仓库根及往下两层寻找唯一的 `SKILL.md`）：
 
@@ -100,12 +117,13 @@ skilllocks.trust.json     # 受信任的发布者公钥（建议提交，像代�
 | `skilllocks init` | 创建 `skills.lock.json` 与 `skills/` | 锁文件损坏 |
 | `skilllocks add <git-url\|dir> [--path <subdir>] [--name <name>] [--ref <ref>] [--force]` | 复制 skill，计算哈希并写入锁文件 | 已存在且未加 `--force`；找不到/多个 `SKILL.md`；符号链接；单文件 > 5 MB 或单 skill > 25 MB |
 | `skilllocks list` | 列出已锁定的 skill | — |
-| `skilllocks verify [--require-signature] [--json]` | 校验每个文件与锁文件一致，检测未锁定的目录，并校验已有签名与信任状态 | 缺失、被改、多出文件、聚合哈希不符、未登记目录、已签名但无效或不受信任；`--require-signature` 时还会拒绝未签名 |
-| `skilllocks audit [name...] [--strict] [--json]` | 启发式扫描所有文本文件与 frontmatter；已 `allow` 的精确发现不计入失败 | 默认存在未接受的 high；`--strict` 时 medium 也失败 |
-| `skilllocks test [name...] [--strict] [--require-signature] [--timeout <ms>]` | 依次执行 verify、签名、frontmatter、audit，以及 skill 自带的 `evals/run.*` | 任一检查失败 |
+| `skilllocks verify [--require-signature] [--policy <file>] [--json] [--sarif <file>]` | 校验每个文件与锁文件一致，检测未锁定的目录，并校验已有签名与信任状态 | 缺失、被改、多出文件、聚合哈希不符、未登记目录、已签名但无效或不受信任；`--require-signature` 或策略要求时还会拒绝未签名 |
+| `skilllocks audit [name...] [--strict] [--policy <file>] [--json] [--sarif <file>]` | 按策略扫描所有文本文件与 frontmatter；已 `allow` 的精确发现不计入失败 | 默认存在未接受的 high；`--strict` 时 medium 也失败；策略可改阈值、禁用规则、调整级别、加载插件 |
+| `skilllocks test [name...] [--strict] [--require-signature] [--timeout <ms>] [--policy <file>] [--sarif <file>]` | 依次执行 verify、签名、frontmatter、audit/policy，以及 skill 自带的 `evals/run.*` | 任一检查失败 |
+| `skilllocks policy [--policy <file>] [--strict] [--json]` | 显示生效的策略文件、失败阈值、签名要求、插件、禁用/调级规则与生效规则列表（v0.4） | 策略文件缺失或校验失败、插件加载失败 |
 | `skilllocks allow <skill> <RULE> <file:line> --reason <why>` | 人工复核后接受当前 lock 中的一条精确审计发现，写入 `auditAllow` | 缺少 `--reason`、安装内容 verify 不通过、没有匹配的原始发现 |
 | `skilllocks allow --list [name...] [--json]` | 列出已记录的接受项与理由 | 未知 skill |
-| `skilllocks upgrade [name...] [--check] [--strict] [--json]` | 默认即 `--check`：重新解析锁定来源，展示文件级 diff、审计增量与阻断项；不改文件 | 任一 skill 出现新增阻断项（high；`--strict` 含 medium）或解析错误 |
+| `skilllocks upgrade [name...] [--check] [--strict] [--policy <file>] [--json] [--sarif <file>]` | 默认即 `--check`：重新解析锁定来源，展示文件级 diff、审计增量与阻断项；不改文件 | 任一 skill 出现新增阻断项（high；`--strict` 含 medium；策略可改阈值/规则/插件）或解析错误 |
 | `skilllocks upgrade --apply --yes [name...] [--strict] [--accept-risk] [--json]` | 在快照保护下应用更新；默认拒绝新增 high，`--accept-risk` 显式覆盖阻断 | 缺少 `--yes`；新增阻断项且未 `--accept-risk`；解析或写入失败 |
 | `skilllocks history [name...] [--json]` | 查看本地快照历史（id、时间、动作、父快照、版本、integrity） | 未知 skill |
 | `skilllocks rollback <name> [--to <snapshot>] [--json]` | 回滚到上一个快照；`--to` 可指定完整 id 或唯一前缀；更新 lockfile 保持可用 | 无历史、快照指定错误、当前安装有本地改动或内容损坏 |
@@ -115,7 +133,7 @@ skilllocks.trust.json     # 受信任的发布者公钥（建议提交，像代�
 | `skilllocks trust add <public-key.json> [--label <name>] [--json]` | 把发布者公钥文件加入 `skilllocks.trust.json` | 公钥格式/类型/keyId 不符、文件不可读 |
 | `skilllocks trust remove <keyId\|prefix> [--json]` | 从 `skilllocks.trust.json` 移除受信任公钥 | 未知前缀或有歧义 |
 
-通用选项：`--cwd <dir>` 指定项目根目录，可放在命令前或命令后。
+通用选项：`--cwd <dir>` 指定项目根目录，可放在命令前或命令后。`--policy <file>` 指定策略文件（相对项目根目录或绝对路径）；不传时，如果项目根下存在 `skilllocks.policy.json` 会自动启用。`--sarif <file>` 写入的路径相对当前 shell 目录，父目录会自动创建，可与 `--json` 同时使用。
 
 ## 安全升级、历史与回滚（v0.2）
 
@@ -200,6 +218,97 @@ skilllocks trust remove <keyId|唯一前缀>
 - 没有密钥撤销列表、签名时间戳/透明日志、密钥轮换协议或多方门限；从 trust store 移除公钥后旧签名不再受信，但不会追溯阻止已经应用的内容。
 - 没有发布者身份注册或信任发现机制；公钥本身不等于身份，仍需通过项目 README、Release 或线下渠道独立核对指纹。
 - 保护范围是 lock 条目的名称、版本与哈希；不覆盖 `auditAllow`（本地人工策略），也不替代审计、评测或沙箱。私钥泄露即可伪造该发布者签名，直到把对应公钥从 trust store 移除。
+
+## 团队策略文件（v0.4）
+
+默认行为（无策略文件）：`failOn: high`、不强制签名、不加载插件。项目根下的 `skilllocks.policy.json` 存在时自动启用；`--policy <file>` 可显式选择另一份文件并覆盖默认文件。策略 JSON 必须是对象，未知字段、错误的版本/类型/规则 id 会直接失败，不会静默忽略：
+
+```json
+{
+  "policyVersion": 1,
+  "description": "团队 Agent Skills 门禁",
+  "failOn": "high",
+  "requireSignature": false,
+  "disabledRules": [],
+  "ruleSeverities": { "CREDENTIAL-ACCESS": "high" },
+  "plugins": ["tools/team-rules.mjs"]
+}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `policyVersion` | 必填，目前只能是 `1` |
+| `failOn` | `high`（默认）/`medium`/`low`/`info`/`none`：达到该级别及以上的 finding 导致 `audit`/`test` 失败，并参与 `upgrade` 阻断判定 |
+| `requireSignature` | 布尔；为 `true` 时 `verify`/`test` 等价于带 `--require-signature` |
+| `disabledRules` | 禁用的规则 id 数组；内置规则与插件规则都可指定；未知 id 报错 |
+| `ruleSeverities` | 把内置或插件规则改级为 `high`/`medium`/`low`/`info`；未知 id 报错 |
+| `plugins` | 相对项目根目录的插件模块路径数组；不允许 `..` 越界或绝对路径，未知规则/重复规则/与内置冲突会 fail-closed |
+
+`--strict` 会**提高**阈值：把生效阈值收紧到至少 `medium`（`failOn: none` 时变为 `medium`），不会把更严格的策略放宽。`--require-signature` 与策略的 `requireSignature` 取逻辑或。`policy` 命令会打印/输出当前生效的策略、插件与规则：
+
+```bash
+skilllocks policy
+skilllocks policy --json
+skilllocks policy --policy configs/release.policy.json
+```
+
+策略的 `disabledRules` 与 `ruleSeverities` 同样作用于 `allow` 的匹配、`upgrade` 的 `added` 审计增量与阻断（新增阻断项按策略级别判断），以及 `--sarif` 报告。`auditAllow` 仍按 `rule + file + line + snippetHash + skillIntegrity` 绑定，策略改级不会改变 allow 的绑定条件。
+
+## 审计规则插件（v0.4）
+
+插件是一个 ESM 模块，默认导出 `{ name?, rules: [...] }` 或直接的规则数组。每条规则必须有 `id`、`severity`（`high`/`medium`/`low`/`info`）、`message`，以及且仅有一项匹配方式：
+
+- `pattern`（正则字符串）+ 可选 `flags`（只允许 `i`/`m`/`s`/`u`）；
+- `re`（`RegExp` 对象，不能带 `g`/`y` 标志）；
+- `test(line, ctx)` 函数：返回 `true` 命中，返回非空字符串用自定义消息，返回 `false`/假值不命中。`ctx` 为 `{ skill, file, line, raw, decoded }`：`line` 是 1 起始行号，`raw` 是原始行，`decoded` 是把隐藏控制字符转成可见形式后的文本。
+
+```js
+// tools/team-rules.mjs
+export default {
+  name: 'team-rules',
+  rules: [
+    {
+      id: 'TEAM-PROD-DEPLOY',
+      severity: 'medium',
+      message: 'production deployment command needs team review',
+      pattern: '\\b(kubectl|helm)\\b[^\\n]*\\b(prod|production)\\b',
+      flags: 'i',
+    },
+    {
+      id: 'TEAM-LONG-LINE',
+      severity: 'info',
+      message: 'line exceeds 200 characters',
+      test: (line, ctx) => (line.length > 200 ? `line ${ctx.line} exceeds 200 characters` : false),
+    },
+  ],
+};
+```
+
+完整可运行示例见 [examples/policy/](examples/policy/)：把其中的 `team-rules.mjs` 与 `skilllocks.policy.json` 复制到项目根即可试用。插件命中的 finding 在 `--json` 中带 `plugin` 字段（插件 `name` 或路径），在 `policy --json` 的 `plugins`/`rules` 中可查看加载结果与是否内置。
+
+> **安全边界**：插件是任意 JavaScript，在 `skilllocks` 进程内以你的权限执行（加载策略的每条命令都会 `import()` 插件）。只加载你已审查并信任的插件文件；不要加载来自 skill 包或不可信仓库的插件。插件与策略不能限制 `evals/run.*` 的执行隔离，也不把 `audit` 变成防提示词注入的沙箱或 LLM 评审。
+
+## SARIF 2.1.0 输出（v0.4）
+
+`verify`、`audit`、`test` 与 `upgrade`（包括 `upgrade --apply`）支持 `--sarif <file>`，无论通过还是失败都会写出 SARIF 2.1.0 文件，退出码与控制台门禁行为保持不变；`--json` 可同时使用：
+
+```bash
+skilllocks verify --sarif reports/verify.sarif
+skilllocks audit --sarif reports/audit.sarif
+skilllocks test --strict --sarif reports/test.sarif
+skilllocks upgrade --check --sarif reports/upgrade.sarif
+```
+
+报告结构：
+
+- `runs[0].tool.driver` 的 `name` 为 `skilllocks`，`version` 为当前 CLI 版本，`rules` 为本次结果引用到的规则描述（按 `ruleId` 去重）；`informationUri` 指向本项目仓库。
+- `runs[0].invocations[0].executionSuccessful` 与 `runs[0].properties.ok` 表示本次门禁是否通过；`properties.resultCount` 等于 `results.length`。
+- 级别映射：`high → error`、`medium → warning`、`low`/`info → note`；原始级别保留在 `result.properties.severity`，`properties.skill` 标识 skill，插件规则另有 `properties.plugin`。
+- 审计 finding 的 `ruleId` 是审计规则 id；`locations[0].physicalLocation.artifactLocation.uri` 是相对仓库根的 `skills/<name>/<file>`（空格等做 URI 编码），`uriBaseId` 为 `%SRCROOT%`；带行号时给出 `region.startLine` 与 `region.snippet.text`。
+- `verify` 的问题映射为 `VERIFY-<TYPE>` 规则（如 `VERIFY-MODIFIED`、`VERIFY-EXTRA`、`VERIFY-UNSIGNED`），文件级问题带 `uri`、不带 `region`；`test` 中签名/完整性失败为 `VERIFY-*`，缺少 frontmatter 为 `TEST-FRONTMATTER`，评测失败为 `TEST-EVAL`；`upgrade` 对每个新增阻断 finding 输出结果，解析/执行错误输出 `UPGRADE-ERROR`。
+- 每条结果带 `partialFingerprints["skilllocks/v1"]`（对 `ruleId/skill/file/line/message` 做 SHA-256），便于 code scanning 关联同一问题；它不是来源签名，也不是安全的证明。
+
+在 GitHub Actions 中，最省事的方式是使用仓库自带的 composite Action 并设置 `upload-sarif: true`（需要 `security-events: write` 权限）；也可以自行调用 CLI 后用 `github/codeql-action/upload-sarif@v3` 上传。`--sarif` 只写报告，不改变 `allow`/策略；`allow` 后的 finding 不再出现在报告里。超过 1.5 MB 的文本、二进制文件与 PDF/图片仍不在扫描范围。
 
 ## 接受一条审计发现：allow（v0.2）
 
@@ -286,6 +395,8 @@ skilllocks audit my-skill --strict
 
 审计是**证据**，不是判决：正则可以被改写、翻译、编码绕过，也可能对安全教学类 skill 误报。`--json` 输出机器可读结果，方便接入 CI 或人工复核。
 
+从 v0.4 起，规则集合可由项目策略调整：`disabledRules` 禁用指定规则，`ruleSeverities` 改级，`plugins` 追加团队自己的规则（见上文「团队策略文件」与「审计规则插件」）。内置规则的 id、默认级别与扫描逻辑保持不变；`policy` 命令可查看当前生效的完整列表。
+
 为避免对真实文档大量误报，v0.1 带了几条**窄上下文过滤**：
 
 - 指令类规则（`PROMPT-OVERRIDE`/`CONCEALMENT`/`EXFILTRATION`/`REMOTE-EXEC`）在命中前同一句（中间无 `.` `!` `?` 句界）出现 `never`/`avoid`/`do not`/`for example`/`such as` 等禁止或示例引导语时跳过，最多回看 160 字符；
@@ -310,6 +421,7 @@ skill 可以在 `evals/run.mjs`、`evals/run.js` 或 `evals/run.cjs` 提供自�
 ## 安全边界（当前版本的已知限制）
 
 - `audit` 是正则启发式，**不是**防提示词注入的沙箱，也不承诺拦截所有恶意 skill。
+- `audit` 插件是任意 JavaScript，在 CLI 进程内以当前用户权限执行；策略文件与插件必须是团队审查并信任的本地内容，不能视为不可信 skill 的隔离边界。
 - 发布者签名需要你自己建立信任根：任意公钥生成的签名都可能是密码学有效的，只有 `skilllocks.trust.json` 中显式信任的 `keyId` 才通过；`trust add` 不校验外部身份，没有撤销列表、透明日志、密钥轮换或 registry。默认 `verify` 仍允许未签名 skill，需要门禁时请加 `--require-signature`。私钥是未加密 PEM，需要自行保护。
 - git 来源锁定解析到的 commit，但不验证 GitHub 作者身份；需要发布者身份保证时使用 Ed25519 签名并将公钥指纹通过独立渠道核对。
 - `local` 来源锁定的是构建机路径，跨机器复现需改用 git 来源或自行同步目录。
@@ -318,20 +430,21 @@ skill 可以在 `evals/run.mjs`、`evals/run.js` 或 `evals/run.cjs` 提供自�
 - `upgrade` 只展示 diff 与审计增量，不执行评测；更新后请运行 `skilllocks test`。`--accept-risk` 的放行仅当次有效，不产生可审计的 allow 记录。
 - 历史快照只在本地 `.skilllocks/history`，不随仓库同步；干净 CI checkout 无法回滚本地历史，除非持久化该目录。`rollback` 保护的是本地已有快照，不能恢复已被删掉的历史。
 - 锁文件、审计规则与 `allow` 都是可见的本地机制；能同时改写仓库与锁文件的攻击者不受它们约束。
+- `SARIF` 只是把本次检查结果转换为标准格式；`executionSuccessful`/`ok` 只反映策略门禁结果，不代表内容安全。上传 code scanning 会产生仓库可见的告警，需自行确认权限与可见性。
 - 当前只支持单命令串行升级；不做并发锁、远程 registry 升级或自动跟随上游。
 
 ## 路线图
 
 - **v0.2（已完成）**：安全更新链路：`upgrade --check/--apply`（重新解析锁定来源到临时目录、文件级 diff、审计增量、显式确认）、版本历史与 `rollback`；per-skill `allow`，用来显式接受 `claude-api` 这类官方安装命令的高危命中。
 - **v0.3（已完成）**：Ed25519 发布者签名与项目级信任根：`keygen` / `sign` / `trust` / `--require-signature`，签名覆盖名称、版本、逐文件哈希与 `integrity`；升级仅在载荷不变时保留签名，内容变化时清除并提示重签，回滚恢复历史签名。
-- **v0.4**：GitHub Action 正式发布与 Marketplace 上架、PR 中自动 verify + audit + diff、审计规则插件化、SARIF 输出。
+- **v0.4（已完成）**：可提交的团队策略文件（`skilllocks.policy.json` / `--policy`、`policy` 命令）、审计规则插件、SARIF 2.1.0 输出（verify/audit/test/upgrade）、composite Action 新输入（`policy`、`upgrade-check`、`sarif-file`、`upload-sarif`）；GitHub Marketplace 正式上架需在网页端完成，不由代码自动提交。
 - **v0.5**：轻量 registry 协议与只读索引；CI 缓存与离线 mirror。
 - **探索**：LLM-as-judge 评测适配层；把锁定后的 skill 自动同步为 Claude Code / Codex / Cursor / DSH 等客户端的可发现目录。
 
 ## 开发
 
 ```bash
-npm test                                   # 17 个端到端用例（本地 git clone 传输不可用时 1 个用例自动跳过）
+npm test                                   # 20 个端到端用例（本地 git clone 传输不可用时 1 个用例自动跳过）
 npm run lint
 node bin/skilllocks.js --help
 ```
@@ -342,15 +455,18 @@ node bin/skilllocks.js --help
 bin/skilllocks.js          入口
 src/cli.js                命令解析与输出
 src/lib/audit.js          审计规则、上下文过滤与扫描
+src/lib/policy.js         团队策略文件、规则改级/禁用与插件加载
 src/lib/diff.js           文件树比较、二进制/大小保护与 unified hunk
 src/lib/verify.js         完整性校验
 src/lib/sign.js           Ed25519 签名、信任存储与签名验证
+src/lib/sarif.js          SARIF 2.1.0 结果构建与写出
 src/lib/skill.js          来源解析、隔离克隆、校验、复制、锁条目构建
 src/lib/history.js        本地快照历史、原子替换与回滚
 src/lib/upgrade.js        来源重解析、diff、审计增量与阻断判定
 src/lib/lock.js           锁文件读写
 src/lib/util.js           哈希、遍历、frontmatter 解析、受控子进程
 examples/demo-skill/      可直接 add 的示例 skill
+examples/policy/          策略文件与审计插件示例
 test/skilllocks.test.js    端到端测试
 action.yml                GitHub composite Action
 .github/workflows/ci.yml  CI（Node 20/22/24）
@@ -363,6 +479,7 @@ docs/                     PRD、真实样本审计报告、发布清单、发布
 - 安全策略：[SECURITY.md](SECURITY.md)
 - 变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 发布清单：[docs/RELEASE.md](docs/RELEASE.md)
+- v0.4.0 发布说明：[docs/RELEASE-NOTES-v0.4.0.md](docs/RELEASE-NOTES-v0.4.0.md)
 - v0.3.0 发布说明：[docs/RELEASE-NOTES-v0.3.0.md](docs/RELEASE-NOTES-v0.3.0.md)
 - v0.2.0 发布说明：[docs/RELEASE-NOTES-v0.2.0.md](docs/RELEASE-NOTES-v0.2.0.md)
 - 发布文案：[docs/LAUNCH.md](docs/LAUNCH.md)

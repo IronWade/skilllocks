@@ -9,7 +9,7 @@ export const SEVERITY_ORDER = { high: 0, medium: 1, low: 2, info: 3 };
  * They are intentionally conservative: every finding is advisory evidence,
  * not proof of malice. High-severity findings fail `skilllocks audit` by default.
  */
-const RULES = [
+export const BUILTIN_RULES = [
   {
     id: 'PROMPT-OVERRIDE',
     severity: 'high',
@@ -148,7 +148,8 @@ function visible(line) {
  * Scan one installed skill directory. Never throws for a broken package:
  * structural problems come back as findings.
  */
-export function auditSkill(name, dir) {
+export function auditSkill(name, dir, opts = {}) {
+  const rules = Array.isArray(opts.rules) ? opts.rules : BUILTIN_RULES;
   const findings = [];
   const add = (f) => findings.push({ skill: name, file: null, line: null, ...f });
 
@@ -180,24 +181,40 @@ export function auditSkill(name, dir) {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const decoded = visible(line);
-      for (const rule of RULES) {
+      for (const rule of rules) {
         // A UTF-8 BOM at the start of a file is an encoding marker, not a
         // hidden Unicode attack. Strip it on the first line before checking.
         const scanLine = rule.id === 'HIDDEN-UNICODE' && i === 0 ? line.replace(/^\uFEFF/, '') : line;
-        const match = rule.re.exec(scanLine);
-        if (!match) continue;
-        if (INSTRUCTION_RULES.has(rule.id) && BENIGN_BEFORE_RE.test(scanLine.slice(0, match.index))) {
-          continue;
+        let message = rule.message;
+        if (typeof rule.test === 'function') {
+          // Plugin rules own their matching logic. They may return a custom
+          // message string instead of plain true.
+          const verdict = rule.test(scanLine, {
+            skill: name,
+            file: toPosix(rel),
+            line: i + 1,
+            raw: line,
+            decoded,
+          });
+          if (!verdict) continue;
+          if (typeof verdict === 'string') message = verdict;
+        } else {
+          const match = rule.re.exec(scanLine);
+          if (!match) continue;
+          if (INSTRUCTION_RULES.has(rule.id) && BENIGN_BEFORE_RE.test(scanLine.slice(0, match.index))) {
+            continue;
+          }
+          if (rule.id === 'SECRET' && PLACEHOLDER_RE.test(match[0])) continue;
+          if (rule.id === 'CREDENTIAL-ACCESS' && COMMENT_LINE_RE.test(scanLine)) continue;
         }
-        if (rule.id === 'SECRET' && PLACEHOLDER_RE.test(match[0])) continue;
-        if (rule.id === 'CREDENTIAL-ACCESS' && COMMENT_LINE_RE.test(scanLine)) continue;
         add({
           rule: rule.id,
           severity: rule.severity,
           file: toPosix(rel),
           line: i + 1,
-          message: rule.message,
+          message,
           snippet: decoded,
+          ...(rule.plugin ? { plugin: rule.plugin } : {}),
         });
       }
     }

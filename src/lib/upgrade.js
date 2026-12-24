@@ -2,7 +2,13 @@ import path from 'node:path';
 import { skillsDir } from './lock.js';
 import { buildLockEntry, materializeSource, validatePayload } from './skill.js';
 import { verifySkillDir } from './verify.js';
-import { applyAllowlist, auditSkill, diffAudit, summarize } from './audit.js';
+import {
+  SEVERITY_ORDER,
+  applyAllowlist,
+  auditSkill,
+  diffAudit,
+  summarize,
+} from './audit.js';
 import { computeTreeDiff } from './diff.js';
 import { signingPayload } from './sign.js';
 
@@ -47,7 +53,9 @@ export function prepareUpgrade(root, name, entry, opts = {}) {
     };
   }
 
-  const beforeRaw = auditSkill(name, installedDir);
+  const rules = opts.rules;
+  const failOn = opts.failOn || (opts.strict ? 'medium' : 'high');
+  const beforeRaw = auditSkill(name, installedDir, { rules });
   const beforeAllowed = applyAllowlist(beforeRaw, entry);
   const beforeCounts = summarize(beforeAllowed.findings);
 
@@ -72,13 +80,14 @@ export function prepareUpgrade(root, name, entry, opts = {}) {
     }
 
     const diff = computeTreeDiff(installedDir, materialized.dir, entry.files, candidateEntry.files);
-    const candidateRaw = auditSkill(name, materialized.dir);
+    const candidateRaw = auditSkill(name, materialized.dir, { rules });
     const candidateAllowed = applyAllowlist(candidateRaw, candidateEntry);
     const afterCounts = summarize(candidateAllowed.findings);
     const delta = diffAudit(beforeAllowed.findings, candidateAllowed.findings);
-    const blocking = delta.added.filter(
-      (f) => f.severity === 'high' || (opts.strict && f.severity === 'medium')
-    );
+    const blocking =
+      failOn === 'none'
+        ? []
+        : delta.added.filter((f) => SEVERITY_ORDER[f.severity] <= SEVERITY_ORDER[failOn]);
     const git = entry.source?.type === 'git' && candidateEntry.source?.type === 'git';
     const sourceChanged =
       git && entry.source.url === candidateEntry.source.url

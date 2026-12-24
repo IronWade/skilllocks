@@ -1,6 +1,6 @@
 {
   "name": "skilllocks",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Supply-chain tooling for Agent Skills: lock, sign, trust, verify, audit, test, diff, and rollback-ably upgrade skill packages before your agent loads them.",
   "type": "module",
   "bin": {
@@ -22,7 +22,7 @@
   },
   "scripts": {
     "test": "node test/skilllocks.test.js",
-    "lint": "node --check src/cli.js && node --check src/lib/audit.js && node --check src/lib/diff.js && node --check src/lib/history.js && node --check src/lib/lock.js && node --check src/lib/sign.js && node --check src/lib/skill.js && node --check src/lib/upgrade.js && node --check src/lib/util.js && node --check src/lib/verify.js",
+    "lint": "node --check src/cli.js && node --check src/lib/audit.js && node --check src/lib/diff.js && node --check src/lib/history.js && node --check src/lib/lock.js && node --check src/lib/policy.js && node --check src/lib/sarif.js && node --check src/lib/sign.js && node --check src/lib/skill.js && node --check src/lib/upgrade.js && node --check src/lib/util.js && node --check src/lib/verify.js",
     "prepublishOnly": "npm test"
   },
   "keywords": [
@@ -38,6 +38,9 @@
     "provenance",
     "trust",
     "audit",
+    "sarif",
+    "policy",
+    "github-action",
     "ai-agents"
   ],
   "repository": {

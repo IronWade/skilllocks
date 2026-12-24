@@ -2,6 +2,33 @@
 
 本项目的显著变更记录在此。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-12-24
+
+团队策略、审计插件与 SARIF：把"哪些问题必须拦截"从 CLI 参数变成可提交、可评审的项目配置，并把结果送进 GitHub code scanning。
+
+### Added
+
+- 团队策略文件 `skilllocks.policy.json`（或 `--policy <file>`，相对项目根目录解析）：`policyVersion: 1`，支持 `description`、`failOn`（`high`/`medium`/`low`/`info`/`none`）、`requireSignature`、`disabledRules`、`ruleSeverities`、`plugins`；未知字段、非法类型/版本/规则引用一律报错。项目根存在默认文件时自动启用；显式 `--policy` 时文件缺失也报错。
+- `skilllocks policy [--policy <file>] [--strict] [--json]`：校验并展示生效策略、策略来源、失败阈值、签名要求、禁用/调级规则、已加载插件与生效规则列表；`--json` 输出 `{ok, policyFile, policyFileExists, failOn, policyFailOn, requireSignature, disabledRules, ruleSeverities, plugins, activeRules, rules}`。
+- 策略接入所有门禁：`audit`/`test` 使用策略的 `failOn`（`--strict` 只收紧到至少 `medium`，不放宽）；`verify`/`test` 使用 `requireSignature`（与 `--require-signature` 为逻辑或）；`allow` 匹配原始发现时、`upgrade` 计算审计增量/阻断时使用策略规则集合与级别；`verify`/`audit`/`test`/`upgrade` 都接受 `--policy`。
+- 审计规则插件：策略 `plugins` 列出相对项目根目录的 ESM 文件（不允许绝对路径或 `..` 跳出项目根），默认导出规则数组或 `{ name?, rules }`。规则必须有 `id`、`severity`（`high`/`medium`/`low`/`info`）、`message`，以及恰好一个匹配方式：`pattern`（+ 可选 `flags`，仅 `i`/`m`/`s`/`u`）、`re`（`RegExp`，禁止 `g`/`y`）、或 `test(line, ctx)`（返回 `true`、非空字符串自定义消息、或假值）。`ctx` 为 `{skill, file, line, raw, decoded}`，`line` 是 1 起始行号。重复 id、与内置规则冲突、空插件、坏正则、非函数 `test` 等 fail-closed；插件命中在 JSON finding 里带 `plugin`。
+- SARIF 2.1.0 输出：`verify [--sarif <file>]`、`audit [--sarif <file>]`、`test [--sarif <file>]`、`upgrade [--sarif <file>]`。无论门禁通过还是失败都会写文件（父目录自动创建，退出码与文本/`--json` 行为保持不变）；包含 `tool.driver`（name/version/semanticVersion/informationUri/rules）、`invocations[0].executionSuccessful`、`properties.ok/resultCount`、去重规则描述、`skills/<name>/<file>` 相对 URI（`%SRCROOT%`、URI 编码）、行号/snippet、`partialFingerprints["skilllocks/v1"]`（SHA-256）。级别映射 `high→error`、`medium→warning`、`low`/`info→note`。`verify` 问题为 `VERIFY-<TYPE>`；`test` 的 frontmatter 为 `TEST-FRONTMATTER`、评测为 `TEST-EVAL`；`upgrade` 新增阻断为对应规则 id，执行/解析错误为 `UPGRADE-ERROR`。
+- composite Action 新增输入：`policy`、`upgrade-check`（默认 `false`，只运行只读 `upgrade --check`）、`sarif-file`、`upload-sarif`（默认 `false`，为 `true` 时把 test 的 SARIF 上传到 code scanning，需要 `security-events: write`）；新增输出 `sarif-file`。
+- 可运行示例 `examples/policy/team-rules.mjs` 与 `examples/policy/skilllocks.policy.json`；README 新增「团队策略文件」「审计规则插件」「SARIF 输出」章节。
+- 测试新增 3 个端到端用例（共 20 个；本机 19 通过 + 1 个 git 传输用例因沙箱环境跳过）：策略字段/校验与门禁、插件规则/allow/升级阻断/失败加载、SARIF（verify/audit/test/upgrade、`policy failOn: none`、篡改、签名失败、评测失败、升级新增 finding）。
+
+### Changed
+
+- 无策略文件的旧项目默认行为不变（`failOn: high`、不强制签名、仅内置规则），`skills.lock.json` 与 `lockfileVersion: 1` 未改。
+- `package.json` 版本升至 `0.4.0`；lint 增加 `src/lib/policy.js` 与 `src/lib/sarif.js`；keywords 增加 `sarif`、`policy`、`github-action`。
+- 审计规则现在可被策略禁用或改级；内置 9 条规则的默认级别与扫描逻辑保持不变。
+
+### Security and limitations
+
+- 策略插件是任意 JavaScript，在 `skilllocks` 进程内以当前用户权限执行（加载策略的命令都会 `import()` 插件）。只加载已审查、受信任的本地插件；插件不是对不可信 skill 的沙箱。
+- SARIF 只转换本次检查结果；`ok`/`executionSuccessful` 只反映策略门禁，不代表内容安全。`audit` 仍为启发式，存在漏报/误报；插件与策略的可见性不豁免能同时改写仓库的攻击者。
+- 策略文件无法为不同 skill 配置不同阈值；不支持远程策略继承、策略签名或规则包依赖；未做 Marketplace 自动上架，需要在 GitHub 网页端完成。
+
 ## [0.3.0] - 2026-12-24
 
 发布者签名与信任根：用 Ed25519 把锁条目绑定到项目显式信任的公钥。

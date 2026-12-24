@@ -1,0 +1,10 @@
+{
+  "policyVersion": 1,
+  "failOn": "high",
+  "requireSignature": false,
+  "disabledRules": [],
+  "ruleSeverities": {
+    "TEAM-PROD-DEPLOY": "high"
+  },
+  "plugins": ["team-rules.mjs"]
+}

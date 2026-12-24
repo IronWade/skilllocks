@@ -22,6 +22,14 @@ import {
   validatePayload,
 } from './lib/skill.js';
 import { applyAllowlist, auditSkill, buildAllowEntry, summarize } from './lib/audit.js';
+import { auditFails, loadPolicyContext, severityFails } from './lib/policy.js';
+import {
+  buildSarif,
+  sarifResultFromFinding,
+  sarifResultsFromProblems,
+  sarifResultsFromVerify,
+  writeSarif,
+} from './lib/sarif.js';
 import { verifyLock, verifySkillDir } from './lib/verify.js';
 import {
   ensureSnapshotForCurrent,
@@ -63,6 +71,8 @@ const VALUE_FLAGS = new Set([
   'key',
   'out',
   'label',
+  'policy',
+  'sarif',
 ]);
 
 function parseArgs(argv) {
@@ -102,19 +112,20 @@ Usage:
   skilllocks init
   skilllocks add <git-url|dir> [--path <subdir>] [--name <name>] [--ref <git-ref>] [--force]
   skilllocks list
-  skilllocks verify [--require-signature] [--json]
-  skilllocks audit [name...] [--strict] [--json]
+  skilllocks verify [--require-signature] [--policy <file>] [--sarif <file>] [--json]
+  skilllocks audit [name...] [--strict] [--policy <file>] [--sarif <file>] [--json]
   skilllocks allow <skill> <rule> <file:line> --reason <why>
   skilllocks allow --list [name...] [--json]
-  skilllocks upgrade [name...] [--check | --apply --yes] [--strict] [--accept-risk] [--json]
+  skilllocks upgrade [name...] [--check | --apply --yes] [--strict] [--accept-risk] [--policy <file>] [--sarif <file>] [--json]
   skilllocks history [name...] [--json]
   skilllocks rollback <name> [--to <snapshot>] [--json]
-  skilllocks test [name...] [--strict] [--require-signature] [--timeout <ms>]
+  skilllocks test [name...] [--strict] [--require-signature] [--timeout <ms>] [--policy <file>] [--sarif <file>]
   skilllocks keygen [--out <dir>] [--force] [--json]
   skilllocks sign [name...] [--key <private-key-file>] [--json]
   skilllocks trust [list] [--json]
   skilllocks trust add <public-key.json> [--label <name>] [--json]
   skilllocks trust remove <keyId|prefix> [--json]
+  skilllocks policy [--policy <file>] [--strict] [--json]
 
 Global options:
   --cwd <dir>      project root (default: current directory)
@@ -126,6 +137,7 @@ Files:
   skills/<name>/          installed skill packages
   .skilllocks/             staging, snapshots and rollback history
   skilllocks.trust.json   trusted publisher public keys (commit and review this file)
+  skilllocks.policy.json  optional team gate: failOn, requireSignature, disabledRules, ruleSeverities, plugins
 
 Commands:
   init      create skills.lock.json and skills/
@@ -142,10 +154,15 @@ Commands:
   keygen    generate an Ed25519 signing keypair (private key under ~/.skilllocks/keys)
   sign      sign locked skills whose files verify; trust is managed separately
   trust     list, add, or remove publisher public keys in skilllocks.trust.json
+  policy    validate and show the effective team policy, audit plugins, and rule severities
 
 Signature options:
   --require-signature  reject unsigned skills in verify and test
   --key <file>         private key for sign (default: the only key in ~/.skilllocks/keys)
+
+Policy and reporting options:
+  --policy <file>      team policy file (default: skilllocks.policy.json in the project root)
+  --sarif <file>       also write a SARIF 2.1.0 report (verify, audit, test, upgrade)
 `;
 }
 
@@ -264,11 +281,18 @@ function cmdList(root) {
   return 0;
 }
 
-function cmdVerify(root, flags) {
+async function cmdVerify(root, flags) {
+  const ctx = await loadPolicyContext(root, flags);
   const lock = loadLock(root);
   const report = verifyLock(root, lock, {
-    requireSignature: !!flags['require-signature'],
+    requireSignature: ctx.requireSignature,
   });
+  if (flags.sarif) {
+    writeSarif(
+      flags.sarif,
+      buildSarif({ version: VERSION, results: sarifResultsFromVerify(report), ok: report.ok })
+    );
+  }
   if (flags.json) {
     console.log(JSON.stringify(report, null, 2));
     return report.ok ? 0 : 1;
@@ -419,10 +443,14 @@ function cmdTrust(root, positional, flags) {
   throw new Error('usage: skilllocks trust [list] | trust add <public-key.json> | trust remove <keyId|prefix>');
 }
 
-function cmdAudit(root, positional, flags) {
+async function cmdAudit(root, positional, flags) {
+  const ctx = await loadPolicyContext(root, flags);
   const lock = loadLock(root);
   const names = positional.length ? positional : Object.keys(lock.skills).sort();
   if (names.length === 0) {
+    if (flags.sarif) {
+      writeSarif(flags.sarif, buildSarif({ version: VERSION, results: [], ok: true }));
+    }
     console.log('no skills locked; run `skilllocks add <source>` first');
     return 0;
   }
@@ -433,15 +461,37 @@ function cmdAudit(root, positional, flags) {
   const allowed = [];
   for (const name of names) {
     const dir = path.join(skillsDir(root), name);
-    const result = applyAllowlist(auditSkill(name, dir), lock.skills[name]);
+    const result = applyAllowlist(auditSkill(name, dir, { rules: ctx.rules }), lock.skills[name]);
     findings.push(...result.findings);
     allowed.push(...result.allowed);
   }
   const counts = summarize(findings);
-  const fail = counts.high > 0 || (flags.strict && counts.medium > 0);
+  const fail = auditFails(counts, ctx.failOn);
+  if (flags.sarif) {
+    writeSarif(
+      flags.sarif,
+      buildSarif({
+        version: VERSION,
+        results: findings.map(sarifResultFromFinding),
+        ok: !fail,
+      })
+    );
+  }
   if (flags.json) {
     console.log(
-      JSON.stringify({ ok: !fail, counts, findings, allowedCount: allowed.length, allowed }, null, 2)
+      JSON.stringify(
+        {
+          ok: !fail,
+          failOn: ctx.failOn,
+          policy: ctx.file ? path.basename(ctx.file) : null,
+          counts,
+          findings,
+          allowedCount: allowed.length,
+          allowed,
+        },
+        null,
+        2
+      )
     );
   } else {
     for (const f of findings) {
@@ -469,12 +519,17 @@ function cmdAudit(root, positional, flags) {
   return fail ? 1 : 0;
 }
 
-function evaluateSkill(root, name, entry, flags, trust) {
+function evaluateSkill(root, name, entry, flags, trust, ctx) {
   const dir = path.join(skillsDir(root), name);
   const checks = [];
+  const sarifResults = [];
   const add = (ok, label, details = []) => checks.push({ ok, label, details });
+  const captureProblems = (problems) => {
+    sarifResults.push(...sarifResultsFromProblems(name, problems));
+  };
 
   const ownProblems = verifySkillDir(dir, entry);
+  captureProblems(ownProblems);
   add(
     ownProblems.length === 0,
     'verify file hashes',
@@ -482,10 +537,11 @@ function evaluateSkill(root, name, entry, flags, trust) {
   );
 
   const signature = verifyEntrySignature(name, entry, trust, {
-    requireSignature: !!flags['require-signature'],
+    requireSignature: ctx.requireSignature,
   });
+  captureProblems(signature.problems);
   if (!signature.signed) {
-    const required = !!flags['require-signature'];
+    const required = ctx.requireSignature;
     add(
       !required,
       required ? 'signature (required: unsigned)' : 'signature (unsigned; not required)',
@@ -519,15 +575,30 @@ function evaluateSkill(root, name, entry, flags, trust) {
     metaProblems.push(err.message);
   }
   add(metaProblems.length === 0, 'SKILL.md frontmatter', metaProblems);
+  for (const message of metaProblems) {
+    sarifResults.push({
+      ruleId: 'TEST-FRONTMATTER',
+      severity: 'medium',
+      message,
+      skill: name,
+      file: 'SKILL.md',
+      line: null,
+      snippet: null,
+    });
+  }
 
-  const { findings, allowed } = applyAllowlist(auditSkill(name, dir), entry);
+  const { findings, allowed } = applyAllowlist(
+    auditSkill(name, dir, { rules: ctx.rules }),
+    entry
+  );
   const counts = summarize(findings);
-  const auditFails = counts.high > 0 || (flags.strict && counts.medium > 0);
+  const auditGateFails = auditFails(counts, ctx.failOn);
+  sarifResults.push(...findings.map(sarifResultFromFinding));
   add(
-    !auditFails,
+    !auditGateFails,
     `audit (${counts.high} high, ${counts.medium} medium${allowed.length ? `, ${allowed.length} allowed` : ''})`,
     findings
-      .filter((f) => f.severity === 'high' || (flags.strict && f.severity === 'medium'))
+      .filter((f) => severityFails(f.severity, ctx.failOn))
       .map((f) => `${f.rule}${f.file ? ` ${f.file}:${f.line || ''}` : ''} — ${f.message}`)
   );
 
@@ -552,15 +623,30 @@ function evaluateSkill(root, name, entry, flags, trust) {
     const details = [];
     if (res.error) details.push(res.error.message);
     if (res.signal) details.push(`terminated by ${res.signal}`);
+    if (!ok) {
+      sarifResults.push({
+        ruleId: 'TEST-EVAL',
+        severity: 'high',
+        message: `eval runner ${rel} failed${details.length ? ` (${details.join('; ')})` : ''}`,
+        skill: name,
+        file: rel,
+        line: null,
+        snippet: null,
+      });
+    }
     add(ok, `eval runner (${rel})`, details);
   }
-  return { name, ok: checks.every((c) => c.ok), checks };
+  return { name, ok: checks.every((c) => c.ok), checks, sarifResults };
 }
 
-function cmdTest(root, positional, flags) {
+async function cmdTest(root, positional, flags) {
+  const ctx = await loadPolicyContext(root, flags);
   const lock = loadLock(root);
   const names = positional.length ? positional : Object.keys(lock.skills).sort();
   if (names.length === 0) {
+    if (flags.sarif) {
+      writeSarif(flags.sarif, buildSarif({ version: VERSION, results: [], ok: true }));
+    }
     console.log('no skills locked; run `skilllocks add <source>` first');
     return 0;
   }
@@ -569,8 +655,10 @@ function cmdTest(root, positional, flags) {
   }
   const trust = loadTrust(root);
   let failed = 0;
+  const sarifResults = [];
   for (const name of names) {
-    const result = evaluateSkill(root, name, lock.skills[name], flags, trust);
+    const result = evaluateSkill(root, name, lock.skills[name], flags, trust, ctx);
+    sarifResults.push(...result.sarifResults);
     console.log(`${result.ok ? 'PASS' : 'FAIL'} ${name}`);
     for (const c of result.checks) {
       console.log(`  [${c.ok ? 'ok' : 'FAIL'}] ${c.label}`);
@@ -579,6 +667,12 @@ function cmdTest(root, positional, flags) {
     if (!result.ok) failed++;
   }
   console.log(`\n${names.length - failed}/${names.length} skills passed`);
+  if (flags.sarif) {
+    writeSarif(
+      flags.sarif,
+      buildSarif({ version: VERSION, results: sarifResults, ok: failed === 0 })
+    );
+  }
   return failed ? 1 : 0;
 }
 
@@ -594,7 +688,8 @@ function parseLocation(value) {
   return { file, line };
 }
 
-function cmdAllow(root, positional, flags) {
+async function cmdAllow(root, positional, flags) {
+  const ctx = await loadPolicyContext(root, flags);
   const lock = loadLock(root);
   if (flags.list) {
     const names = positional.length ? positional : Object.keys(lock.skills).sort();
@@ -644,7 +739,7 @@ function cmdAllow(root, positional, flags) {
     throw new Error(`cannot allow findings while "${name}" does not verify (${details})`);
   }
   const { file, line } = parseLocation(location);
-  const raw = auditSkill(name, dir);
+  const raw = auditSkill(name, dir, { rules: ctx.rules });
   const finding = raw.find((f) => f.rule === rule && f.file === file && f.line === line && f.snippet != null);
   if (!finding) {
     throw new Error(
@@ -790,10 +885,14 @@ function printUpgradeResult(r) {
   }
 }
 
-function cmdUpgrade(root, positional, flags) {
+async function cmdUpgrade(root, positional, flags) {
+  const ctx = await loadPolicyContext(root, flags);
   const lock = loadLock(root);
   const names = positional.length ? positional : Object.keys(lock.skills).sort();
   if (names.length === 0) {
+    if (flags.sarif) {
+      writeSarif(flags.sarif, buildSarif({ version: VERSION, results: [], ok: true }));
+    }
     console.log('no skills locked; run `skilllocks add <source>` first');
     return 0;
   }
@@ -808,7 +907,11 @@ function cmdUpgrade(root, positional, flags) {
   const results = [];
   for (const name of names) {
     const oldEntry = lock.skills[name];
-    const prep = prepareUpgrade(root, name, oldEntry, { strict: !!flags.strict });
+    const prep = prepareUpgrade(root, name, oldEntry, {
+      strict: !!flags.strict,
+      rules: ctx.rules,
+      failOn: ctx.failOn,
+    });
     let result;
     try {
       result = {
@@ -882,6 +985,29 @@ function cmdUpgrade(root, positional, flags) {
     results.push(result);
   }
   const ok = results.every((r) => r.status !== 'error' && r.status !== 'blocked');
+  if (flags.sarif) {
+    const sarifResults = [];
+    for (const r of results) {
+      if (r.status === 'error') {
+        sarifResults.push({
+          ruleId: 'UPGRADE-ERROR',
+          severity: 'high',
+          message: r.error || `upgrade of "${r.name}" failed`,
+          skill: r.name,
+          file: null,
+          line: null,
+          snippet: null,
+        });
+      }
+      for (const finding of r.audit?.added || []) {
+        sarifResults.push(sarifResultFromFinding(finding));
+      }
+    }
+    writeSarif(
+      flags.sarif,
+      buildSarif({ version: VERSION, results: sarifResults, ok })
+    );
+  }
   if (flags.json) {
     console.log(JSON.stringify({ mode, ok, results }, null, 2));
   } else {
@@ -909,6 +1035,64 @@ function cmdRollback(root, positional, flags) {
     `  restored snapshot ${result.snapshot.id} (${result.snapshot.action}, ${result.snapshot.at})`
   );
   console.log(`  lockfile updated; run \`skilllocks verify ${name}\` to confirm`);
+  return 0;
+}
+
+async function cmdPolicy(root, flags) {
+  const ctx = await loadPolicyContext(root, flags);
+  const activeIds = [...new Set(ctx.rules.map((rule) => rule.id))];
+  const report = {
+    ok: true,
+    policyFile: ctx.file
+      ? path.relative(root, ctx.file).split(path.sep).join('/')
+      : null,
+    policyFileExists: ctx.exists,
+    failOn: ctx.failOn,
+    policyFailOn: ctx.policy.failOn,
+    requireSignature: ctx.requireSignature,
+    disabledRules: ctx.policy.disabledRules,
+    ruleSeverities: ctx.policy.ruleSeverities,
+    plugins: ctx.plugins,
+    activeRules: activeIds,
+    rules: ctx.rules.map((rule) => ({
+      id: rule.id,
+      severity: rule.severity,
+      builtin: !rule.plugin,
+      ...(rule.plugin ? { plugin: rule.plugin } : {}),
+      message: rule.message,
+    })),
+  };
+  if (flags.json) {
+    console.log(JSON.stringify(report, null, 2));
+    return 0;
+  }
+  const source = ctx.file
+    ? `${report.policyFile}${ctx.exists ? '' : ' (not found; using built-in defaults)'}`
+    : 'built-in defaults';
+  console.log(`policy: ${source}`);
+  const overridden =
+    flags.strict && ctx.failOn !== ctx.policy.failOn ? ` (--strict raised ${ctx.policy.failOn})` : '';
+  console.log(`  failOn: ${ctx.failOn}${overridden}`);
+  console.log(`  requireSignature: ${ctx.requireSignature ? 'yes' : 'no'}`);
+  if (ctx.plugins.length === 0) {
+    console.log('  plugins: none');
+  } else {
+    console.log(`  plugins: ${ctx.plugins.length}`);
+    for (const plugin of ctx.plugins) {
+      console.log(
+        `    ${plugin.path}${plugin.name ? ` (${plugin.name})` : ''}: ${plugin.rules.join(', ')}`
+      );
+    }
+  }
+  if (ctx.policy.disabledRules.length) {
+    console.log(`  disabled: ${ctx.policy.disabledRules.join(', ')}`);
+  }
+  const overrides = Object.entries(ctx.policy.ruleSeverities);
+  if (overrides.length) {
+    console.log('  ruleSeverities:');
+    for (const [id, severity] of overrides) console.log(`    ${id}: ${severity}`);
+  }
+  console.log(`  active rules: ${activeIds.length} ids / ${ctx.rules.length} matchers`);
   return 0;
 }
 
@@ -967,6 +1151,8 @@ export async function main(argv) {
       return cmdSign(root, positional, flags);
     case 'trust':
       return cmdTrust(root, positional, flags);
+    case 'policy':
+      return cmdPolicy(root, flags);
     default:
       throw new Error(`unknown command "${command}"\n\n${usage()}`);
   }
