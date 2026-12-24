@@ -1,0 +1,36 @@
+name: 'skilllocks'
+description: 'Verify, audit, and test Agent Skills in your repository'
+branding:
+  icon: 'shield'
+  color: 'blue'
+inputs:
+  cwd:
+    description: 'Project directory containing skills.lock.json'
+    required: false
+    default: '.'
+  strict:
+    description: 'Treat medium audit findings as errors (true/false)'
+    required: false
+    default: 'false'
+  node-version:
+    description: 'Node.js version to install'
+    required: false
+    default: '20'
+runs:
+  using: 'composite'
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+    - name: Run skilllocks test (verify + frontmatter + audit + evals)
+      shell: bash
+      env:
+        SKILLLOCKS_INPUT_CWD: ${{ inputs.cwd }}
+        SKILLLOCKS_INPUT_STRICT: ${{ inputs.strict }}
+      run: |
+        set -euo pipefail
+        args=(--cwd "$SKILLLOCKS_INPUT_CWD" test)
+        if [ "$SKILLLOCKS_INPUT_STRICT" = "true" ]; then
+          args+=(--strict)
+        fi
+        node "$GITHUB_ACTION_PATH/bin/skilllocks.js" "${args[@]}"

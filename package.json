@@ -1,0 +1,49 @@
+{
+  "name": "skilllocks",
+  "version": "0.1.0",
+  "description": "Supply-chain tooling for Agent Skills: lock, verify, audit, and test skill packages before your agent loads them.",
+  "type": "module",
+  "bin": {
+    "skilllocks": "./bin/skilllocks.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "examples",
+    "docs",
+    "action.yml",
+    "CHANGELOG.md",
+    "README.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node test/skilllocks.test.js",
+    "lint": "node --check src/cli.js && node --check src/lib/audit.js && node --check src/lib/lock.js && node --check src/lib/skill.js && node --check src/lib/util.js && node --check src/lib/verify.js",
+    "prepublishOnly": "npm test"
+  },
+  "keywords": [
+    "agent-skills",
+    "skills",
+    "supply-chain",
+    "lockfile",
+    "security",
+    "audit",
+    "ai-agents"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IronWade/skilllocks.git"
+  },
+  "homepage": "https://github.com/IronWade/skilllocks#readme",
+  "bugs": {
+    "url": "https://github.com/IronWade/skilllocks/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "license": "Apache-2.0"
+}

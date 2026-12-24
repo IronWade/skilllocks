@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node ${{ matrix.node-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Unit and end-to-end tests
+        run: npm test
+      - name: CLI smoke test in a fresh project
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          node "$GITHUB_WORKSPACE/bin/skilllocks.js" --cwd "$dir" init
+          node "$GITHUB_WORKSPACE/bin/skilllocks.js" --cwd "$dir" add "$GITHUB_WORKSPACE/examples/demo-skill"
+          node "$GITHUB_WORKSPACE/bin/skilllocks.js" --cwd "$dir" verify
+          node "$GITHUB_WORKSPACE/bin/skilllocks.js" --cwd "$dir" audit --strict
+          node "$GITHUB_WORKSPACE/bin/skilllocks.js" --cwd "$dir" test --strict
