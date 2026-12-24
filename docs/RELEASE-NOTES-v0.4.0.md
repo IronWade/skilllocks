@@ -1,41 +1,43 @@
 # skilllocks v0.4.0
 
-发布日期：2026-12-24
+English | [简体中文](RELEASE-NOTES-v0.4.0_zh.md)
 
-团队策略、审计插件与 SARIF：把“哪些问题必须拦截”变成可提交、可评审的项目配置，并把检查结果送进 GitHub code scanning。
+Release date: 2026-12-24
 
-## 亮点
+Team policy, audit plugins, and SARIF: turn "which findings must be blocked" into project configuration that can be committed and reviewed, and send check results into GitHub code scanning.
 
-- **团队策略文件**：项目根下的 `skilllocks.policy.json`（或 `--policy <file>`）可配置 `failOn`、`requireSignature`、`disabledRules`、`ruleSeverities` 和 `plugins`；存在即生效，未知字段/类型/规则引用一律报错，不会静默放宽门禁。
-- **`skilllocks policy [--policy <file>] [--strict] [--json]`**：查看当前生效的策略来源、失败阈值、签名要求、禁用与调级规则、插件及生效规则列表。
-- **策略接入所有门禁**：`audit`/`test` 按策略 `failOn` 决定失败；`verify`/`test` 遵守 `requireSignature`；`allow`、`upgrade` 审计增量与阻断、JSON/SARIF 都使用同一套规则与级别；`--strict` 只会把阈值收紧到至少 `medium`，不会放宽更严格的策略。
-- **审计规则插件**：ESM 模块默认导出规则数组或 `{ name?, rules }`；规则可用 `pattern`（+ 可选 `flags`）、`re`（`RegExp`，禁止 `g`/`y`）或 `test(line, ctx)` 函数（返回 `true`、自定义非空消息或假值）。插件规则参与扫描、精确 `allow`、升级阻断与 SARIF；与内置规则冲突、重复 id、空插件、坏正则等 fail-closed。
-- **SARIF 2.1.0 输出**：`verify`、`audit`、`test`、`upgrade` 均支持 `--sarif <file>`；通过或失败都写出报告，退出码与 `--json`/文本行为不变。包含 tool driver、去重规则、相对 URI、行号/snippet、`partialFingerprints`、`properties.ok/resultCount`；`high→error`、`medium→warning`、`low|info→note`。
-- **composite Action 新输入**：`policy`、`upgrade-check`（默认 `false`，仅运行只读 `upgrade --check`）、`sarif-file`、`upload-sarif`（默认 `false`，需要 `security-events: write`）；新增输出 `sarif-file`。README 提供完整 workflow 示例。
-- **示例**：`examples/policy/team-rules.mjs` 与 `examples/policy/skilllocks.policy.json`，复制到项目根即可试用。
-- **兼容性**：无策略文件的旧项目行为完全不变；`skills.lock.json` 与 `lockfileVersion: 1` 未改。
+## Highlights
 
-## 快速开始
+- **Team policy file**: `skilllocks.policy.json` at the project root (or `--policy <file>`) can configure `failOn`, `requireSignature`, `disabledRules`, `ruleSeverities`, and `plugins`; it takes effect whenever present, and unknown fields/types/rule references always error instead of silently relaxing gates.
+- **`skilllocks policy [--policy <file>] [--strict] [--json]`**: shows the currently effective policy source, failure threshold, signature requirement, disabled and re-leveled rules, plugins, and the effective rule list.
+- **Policy applies to all gates**: `audit`/`test` decide failure according to the policy's `failOn`; `verify`/`test` honor `requireSignature`; `allow`, `upgrade` audit delta and blocking, JSON/SARIF all use the same rule set and levels; `--strict` only tightens the threshold to at least `medium` and never loosens a stricter policy.
+- **Audit rule plugins**: an ESM module default-exports an array of rules or `{ name?, rules }`; a rule can use `pattern` (+ optional `flags`), `re` (`RegExp`, `g`/`y` forbidden), or a `test(line, ctx)` function (returning `true`, a custom non-empty message, or a falsy value). Plugin rules participate in scanning, precise `allow`, upgrade blocking, and SARIF; conflicts with built-in rules, duplicate ids, empty plugins, bad regexes, etc. are fail-closed.
+- **SARIF 2.1.0 output**: `verify`, `audit`, `test`, and `upgrade` all support `--sarif <file>`; a report is written whether the command passes or fails, and exit codes and `--json`/text behavior are unchanged. It includes the tool driver, deduplicated rules, relative URIs, line numbers/snippets, `partialFingerprints`, `properties.ok/resultCount`; `high→error`, `medium→warning`, `low|info→note`.
+- **New composite Action inputs**: `policy`, `upgrade-check` (default `false`, runs only the read-only `upgrade --check`), `sarif-file`, `upload-sarif` (default `false`, requires `security-events: write`); new output `sarif-file`. The README provides a complete workflow example.
+- **Examples**: `examples/policy/team-rules.mjs` and `examples/policy/skilllocks.policy.json`; copy them to the project root to try them out.
+- **Compatibility**: old projects without a policy file behave exactly as before; `skills.lock.json` and `lockfileVersion: 1` are unchanged.
+
+## Quick start
 
 ```bash
 npm install -g skilllocks@0.4.0
 skilllocks init
 skilllocks add /path/to/skilllocks/examples/demo-skill
 
-# 项目根创建 skilllocks.policy.json 后：
-skilllocks policy                 # 看生效策略、插件与规则
+# After creating skilllocks.policy.json at the project root:
+skilllocks policy                 # show effective policy, plugins, and rules
 skilllocks policy --json
 skilllocks audit --sarif reports/audit.sarif
 skilllocks test --sarif reports/test.sarif
 skilllocks upgrade --check --sarif reports/upgrade.sarif
 ```
 
-策略文件示例：
+Policy file example:
 
 ```json
 {
   "policyVersion": 1,
-  "description": "团队 Agent Skills 门禁",
+  "description": "Team Agent Skills gate",
   "failOn": "high",
   "requireSignature": false,
   "disabledRules": ["TEAM-LONG-LINE"],
@@ -44,7 +46,7 @@ skilllocks upgrade --check --sarif reports/upgrade.sarif
 }
 ```
 
-插件示例（`tools/team-rules.mjs`）：
+Plugin example (`tools/team-rules.mjs`):
 
 ```js
 export default {
@@ -67,29 +69,29 @@ export default {
 };
 ```
 
-`test(line, ctx)` 的 `ctx` 为 `{ skill, file, line, raw, decoded }`：`line` 是 1 起始行号，`raw` 是原始行，`decoded` 是把隐藏控制字符转成可见形式后的文本。
+`test(line, ctx)` receives `ctx` as `{ skill, file, line, raw, decoded }`: `line` is the 1-based line number, `raw` is the raw line, and `decoded` is the text after hidden control characters are turned into visible form.
 
-## 团队策略语义
+## Team policy semantics
 
-| 字段 | 说明 |
+| Field | Description |
 |---|---|
-| `policyVersion` | 必填，目前只能是 `1` |
-| `description` | 可选字符串，仅说明用途 |
-| `failOn` | `high`（默认）/`medium`/`low`/`info`/`none`；达到该级别及以上的 finding 导致 `audit`/`test` 失败，并参与 `upgrade` 阻断；`--strict` 会把生效阈值收紧到至少 `medium` |
-| `requireSignature` | 布尔，默认 `false`；为 `true` 时 `verify`/`test` 等价于带 `--require-signature`；与 CLI 标志取逻辑或 |
-| `disabledRules` | 禁用规则 id 数组；内置或插件规则均可；未知 id 报错 |
-| `ruleSeverities` | 把内置或插件规则改级为 `high`/`medium`/`low`/`info`；未知 id 报错 |
-| `plugins` | 相对项目根的 ESM 模块路径数组；禁止绝对路径与 `..` 越界；重复路径自动去重；模块默认导出规则数组或 `{ name?, rules }` |
+| `policyVersion` | Required; currently only `1` is accepted |
+| `description` | Optional string, for documentation only |
+| `failOn` | `high` (default)/`medium`/`low`/`info`/`none`; findings at or above this level cause `audit`/`test` to fail and participate in `upgrade` blocking; `--strict` tightens the effective threshold to at least `medium` |
+| `requireSignature` | Boolean, default `false`; when `true`, `verify`/`test` are equivalent to passing `--require-signature`; logically ORed with the CLI flag |
+| `disabledRules` | Array of rule ids to disable; built-in or plugin rules; unknown ids error |
+| `ruleSeverities` | Re-level built-in or plugin rules to `high`/`medium`/`low`/`info`; unknown ids error |
+| `plugins` | Array of ESM module paths relative to the project root; absolute paths and `..` traversal are forbidden; duplicate paths are deduplicated automatically; the module default-exports an array of rules or `{ name?, rules }` |
 
-策略加载规则：
+Policy loading rules:
 
-- 不传 `--policy`：读取项目根下的 `skilllocks.policy.json`；文件不存在则使用内置默认（`failOn: high`、不强制签名、无插件），旧项目行为不变。
-- 传 `--policy <file>`：相对项目根目录（或绝对路径）解析；文件不存在报错；覆盖默认策略文件。
-- 策略字段校验失败、规则引用未知、插件加载/校验失败都会使命令以非零退出，不会降级到默认。
-- `auditAllow` 仍绑定 `rule + file + line + snippetHash + skillIntegrity`，策略改级不改变绑定条件；`allow` 查原始发现与后续扫描均使用策略的规则集合/级别/插件。
-- 禁用规则不出现在生效规则中，也不产生对应 finding；策略允许的规则级别才能被 `allow`、`upgrade`、SARIF 一致使用。
+- Without `--policy`: reads `skilllocks.policy.json` at the project root; if the file does not exist, the built-in default is used (`failOn: high`, no enforced signatures, no plugins), preserving old-project behavior.
+- With `--policy <file>`: resolved relative to the project root (or as an absolute path); a missing file errors; it overrides the default policy file.
+- Policy field validation failures, unknown rule references, and plugin load/validation failures all make the command exit non-zero instead of falling back to defaults.
+- `auditAllow` is still bound to `rule + file + line + snippetHash + skillIntegrity`, and re-leveling by policy does not change the binding conditions; both `allow` lookup of raw findings and subsequent scans use the policy's rule set/levels/plugins.
+- Disabled rules do not appear in the effective rules and produce no findings; `allow`, `upgrade`, and SARIF consistently use the rule levels the policy allows.
 
-## SARIF 输出
+## SARIF output
 
 ```bash
 skilllocks verify --sarif reports/verify.sarif
@@ -98,22 +100,22 @@ skilllocks test --strict --sarif reports/test.sarif
 skilllocks upgrade --check --sarif reports/upgrade.sarif
 ```
 
-映射与结构：
+Mapping and structure:
 
-- `$schema = https://json.schemastore.org/sarif-2.1.0.json`，`version = 2.1.0`；`runs[0].tool.driver` 含 `name: skilllocks`、当前版本、`informationUri` 与本次引用到的去重规则描述。
-- `runs[0].invocations[0].executionSuccessful` 与 `runs[0].properties.ok` 表示门禁是否通过；`properties.resultCount` 等于 `results.length`。
-- 级别：`high → error`、`medium → warning`、`low`/`info → note`；`properties.severity` 保留原始级别；`properties.skill` 标识 skill；插件 finding 另带 `properties.plugin`。
-- 审计 finding 的 `ruleId` 为规则 id；`locations[0].physicalLocation.artifactLocation.uri` 为相对仓库根的 `skills/<name>/<file>`（URI 编码），`uriBaseId: "%SRCROOT%"`；有行号时给 `region.startLine` 与 `region.snippet.text`。
-- `verify` 的问题为 `VERIFY-<TYPE>`（如 `VERIFY-MODIFIED`、`VERIFY-EXTRA`、`VERIFY-UNSIGNED`），文件级问题有 `uri` 无 `region`；`test` 中 frontmatter 缺少为 `TEST-FRONTMATTER`、评测失败为 `TEST-EVAL`；`upgrade` 中每个新增阻断 finding 输出对应规则结果，解析/执行错误为 `UPGRADE-ERROR`。
-- 每条结果带 `partialFingerprints["skilllocks/v1"]`（对 `ruleId/skill/file/line/message` 做 SHA-256），便于 GitHub code scanning 关联同一问题；它不是签名，也不是安全证明。
-- 报告路径相对当前 shell 目录，父目录自动创建；`--sarif` 可与 `--json` 同用（JSON 打印到 stdout，SARIF 写入文件）。`allow` 后的 finding 不再出现在报告里。
+- `$schema = https://json.schemastore.org/sarif-2.1.0.json`, `version = 2.1.0`; `runs[0].tool.driver` contains `name: skilllocks`, the current version, `informationUri`, and the deduplicated rule descriptors referenced by this run.
+- `runs[0].invocations[0].executionSuccessful` and `runs[0].properties.ok` indicate whether the gate passed; `properties.resultCount` equals `results.length`.
+- Levels: `high → error`, `medium → warning`, `low`/`info → note`; `properties.severity` keeps the original level; `properties.skill` identifies the skill; plugin findings also carry `properties.plugin`.
+- For audit findings, `ruleId` is the rule id; `locations[0].physicalLocation.artifactLocation.uri` is `skills/<name>/<file>` relative to the repository root (URI-encoded), with `uriBaseId: "%SRCROOT%"`; when a line number is available, `region.startLine` and `region.snippet.text` are provided.
+- `verify` issues are `VERIFY-<TYPE>` (e.g. `VERIFY-MODIFIED`, `VERIFY-EXTRA`, `VERIFY-UNSIGNED`), and file-level issues have a `uri` without a `region`; in `test`, missing frontmatter is `TEST-FRONTMATTER` and eval failure is `TEST-EVAL`; in `upgrade`, each newly blocked finding outputs a result for the corresponding rule, and resolution/execution errors are `UPGRADE-ERROR`.
+- Each result carries `partialFingerprints["skilllocks/v1"]` (SHA-256 over `ruleId/skill/file/line/message`) to help GitHub code scanning correlate the same issue; it is not a signature and not a security proof.
+- Report paths are relative to the current shell directory, and parent directories are created automatically; `--sarif` can be used together with `--json` (JSON is printed to stdout, SARIF is written to a file). Findings after `allow` no longer appear in reports.
 
-## 在 GitHub Actions 中使用
+## Using in GitHub Actions
 
 ```yaml
 permissions:
   contents: read
-  security-events: write   # 仅上传 SARIF 时需要
+  security-events: write   # only needed when uploading SARIF
 jobs:
   skills:
     runs-on: ubuntu-latest
@@ -129,34 +131,34 @@ jobs:
           upload-sarif: true
 ```
 
-Action 先运行 `test`（verify + 签名 + frontmatter + audit/policy + 自带评测）；`upgrade-check: true` 额外运行只读的 `upgrade --check`，不修改仓库；`upload-sarif: true` 用 `github/codeql-action/upload-sarif@v3` 上传 test 生成的 SARIF。也可以只传 `sarif-file: path/to.sarif` 落盘而不上传。
+The Action first runs `test` (verify + signatures + frontmatter + audit/policy + bundled evals); `upgrade-check: true` additionally runs the read-only `upgrade --check` without modifying the repository; `upload-sarif: true` uploads the SARIF generated by test using `github/codeql-action/upload-sarif@v3`. You can also just pass `sarif-file: path/to.sarif` to write it to disk without uploading.
 
-## 从 v0.3.0 升级
+## Upgrading from v0.3.0
 
-- `npm install -g skilllocks@0.4.0` 即可，无需迁移锁文件或 trust store。
-- 不创建策略文件时，`verify`/`audit`/`test`/`upgrade` 默认行为与 v0.3.0 一致。
-- 引入策略文件后先运行 `skilllocks policy` 确认解析结果；`--strict` 仍可用于临时收紧阈值（不会放宽策略）。
-- 已有 `skilllocks.trust.json`、`auditAllow` 与历史快照不受影响；`upgrade` 审计增量现在包含策略插件规则，并按策略级别判定新增阻断。
-- Action 用户可继续只升级 tag；新输入均有向后兼容默认值。
+- Just `npm install -g skilllocks@0.4.0`; no lockfile or trust store migration is needed.
+- Without a policy file, the default behavior of `verify`/`audit`/`test`/`upgrade` is the same as v0.3.0.
+- After introducing a policy file, run `skilllocks policy` first to confirm the parsed result; `--strict` can still be used to temporarily tighten the threshold (it never loosens the policy).
+- Existing `skilllocks.trust.json`, `auditAllow`, and history snapshots are unaffected; the `upgrade` audit delta now includes policy plugin rules and determines new blockers by policy level.
+- Action users can continue to just bump the tag; all new inputs have backward-compatible defaults.
 
-## 安全边界与已知限制
+## Security boundaries and known limitations
 
-- 插件是任意 JavaScript，在 `skilllocks` 进程内以当前用户权限执行（加载策略的每条命令都会 `import()` 插件）。只加载团队审查并信任的本地插件；不要把不可信 skill 包的脚本配置为 policy 插件。
-- `audit` 仍是正则/函数启发式，不是沙箱或防提示词注入的保证，可能漏报/误报；插件与策略不能替代评测隔离、权限控制或人工审查。
-- 策略不支持按 skill 覆盖、远程继承、策略签名或规则包依赖解析；插件规则不能声明为内置规则。重复/冲突/非法的插件配置直接失败，不会跳过。
-- SARIF 只是本次检查结果的转换；`ok`/`executionSuccessful` 只反映门禁策略，不代表内容安全。上传 code scanning 需要 `security-events: write`，会产生仓库可见告警；请自行确认可见性与权限。
-- 支持 `SARIF` 的命令不改变文本/`--json` 的退出码语义；`audit` 扫描上限仍为单文本文件 1.5 MB，二进制/图片/PDF 不解析。
-- 当前未实现 GitHub Marketplace 自动上架、按 PR 改变自动对比两版 lock、远程策略/规则包或私有 registry；这些留给后续版本。
+- Plugins are arbitrary JavaScript that runs inside the `skilllocks` process with the current user's privileges (every command that loads policy calls `import()` on plugins). Only load local plugins that your team has reviewed and trusts; do not configure scripts from untrusted skill packages as policy plugins.
+- `audit` is still regex/function heuristics, not a sandbox or a guarantee against prompt injection, and may miss findings or produce false positives; plugins and policy cannot replace eval isolation, permission control, or manual review.
+- Policy does not support per-skill overrides, remote inheritance, policy signing, or rule-package dependency resolution; plugin rules cannot be declared as built-in rules. Duplicate/conflicting/invalid plugin configuration fails directly and is never skipped.
+- SARIF is only a conversion of this run's results; `ok`/`executionSuccessful` reflect only the gate policy, not content safety. Uploading to code scanning requires `security-events: write` and produces repository-visible alerts; confirm visibility and permissions yourself.
+- Commands that support `SARIF` do not change text/`--json` exit code semantics; the `audit` scan limit is still 1.5 MB per text file, and binaries/images/PDFs are not parsed.
+- This release does not implement automatic GitHub Marketplace listing, automatically diffing two lock versions on PRs, remote policies/rule packs, or a private registry; these are left to future versions.
 
-## 验证
+## Verification
 
-- `npm run lint` 通过（新增 `src/lib/policy.js`、`src/lib/sarif.js`）。
-- `npm test`：20 个端到端用例，本机 19 通过 + 1 跳过（仅 `local git clone transport is unavailable in this sandbox` 的 git 来源传输用例因环境无法启动本地 git 管道；正常开发机或 CI 应跑全部 20 个）。
-- 新增 3 个用例覆盖：
-  - 策略默认值/显式策略/非法配置/`failOn` 各档/`--strict`/禁用规则/改级/签名要求；
-  - 插件规则（pattern/re/test）扫描、`policy --json`、allow 精确接受、升级新增阻断、未知/重复/冲突/坏插件 fail-closed；
-  - SARIF 2.1.0 的 verify/audit/test/upgrade 结果、URI 编码、snippet、fingerprint、`policy failOn: none`、篡改、签名失败、评测失败与升级新增 finding。
+- `npm run lint` passes (new `src/lib/policy.js`, `src/lib/sarif.js`).
+- `npm test`: 20 end-to-end cases; on this machine 19 pass + 1 skipped (only the git-source transport case `local git clone transport is unavailable in this sandbox` is skipped because the environment cannot start local git pipes; a normal development machine or CI should run all 20).
+- 3 new cases cover:
+  - Policy defaults/explicit policy/invalid configuration/`failOn` levels/`--strict`/disabled rules/re-leveling/signature requirement;
+  - Plugin rule (pattern/re/test) scanning, `policy --json`, precise `allow` acceptance, new upgrade blockers, unknown/duplicate/conflicting/broken plugins fail-closed;
+  - SARIF 2.1.0 results for verify/audit/test/upgrade, URI encoding, snippet, fingerprint, `policy failOn: none`, tampering, signature failure, eval failure, and new upgrade findings.
 
-## 许可证
+## License
 
 Apache-2.0

@@ -1,43 +1,45 @@
 # skilllocks v0.2.0
 
-发布日期：2026-12-24
+English | [简体中文](RELEASE-NOTES-v0.2.0_zh.md)
 
-安全更新链路：升级前先看 diff 与审计增量，人工确认后应用，旧状态可回滚。
+Release date: 2026-12-24
 
-## 亮点
+A safe update path: review the diff and audit delta before upgrading, apply after human confirmation, and roll back to the previous state if needed.
 
-- `skilllocks upgrade`（默认 `--check`）：重新解析锁定的 git/local 来源，输出文件级 diff（A/M/D、行数变化、unified hunk）与审计增量（added / resolved / unchanged），不修改任何文件。
-- `skilllocks upgrade --apply --yes`：应用前自动保存旧状态快照，成功后保存新快照；候选相对当前版本新增 high 时阻断，`--strict` 下新增 medium 也阻断；`--accept-risk` 显式覆盖仅本次有效。
-- `skilllocks history` 与 `skilllocks rollback <name> [--to <snapshot>]`：本地版本快照、父链接与分支历史；回滚到上一个或指定快照，只允许在当前安装 verify 干净时执行。
-- `skilllocks allow <skill> <RULE> <file:line> --reason <why>`：人工复核后精确接受当前 integrity 下的一条发现，绑定 rule + file + line + snippetHash + skillIntegrity；`audit` 与 `test` 自动应用，`--json` 输出 `allowed`。
-- `add --force`：旧安装 verify 干净时自动保存 `pre-replace` 快照；有本地改动时打印警告（与 v0.1 兼容地覆盖，不保存脏状态）。
-- diff 与 JSON 均零依赖；二进制/超大文件只展示元数据并标记 `truncated`，审计文本扫描上限仍为 1.5 MB。
+## Highlights
 
-## 快速开始
+- `skilllocks upgrade` (defaults to `--check`): re-resolves the locked git/local source and outputs a file-level diff (A/M/D, line-count changes, unified hunks) and an audit delta (added / resolved / unchanged) without modifying any files.
+- `skilllocks upgrade --apply --yes`: automatically saves a snapshot of the old state before applying and a new snapshot after success; blocks when the candidate introduces new high findings relative to the current version, and under `--strict` also blocks new medium findings; `--accept-risk` explicitly overrides this for that single apply only.
+- `skilllocks history` and `skilllocks rollback <name> [--to <snapshot>]`: local version snapshots, parent links, and branch history; roll back to the previous or a specified snapshot, allowed only when the current installation verifies cleanly.
+- `skilllocks allow <skill> <RULE> <file:line> --reason <why>`: after manual review, precisely accept one finding under the current integrity, bound to rule + file + line + snippetHash + skillIntegrity; `audit` and `test` apply it automatically, and `--json` outputs `allowed`.
+- `add --force`: automatically saves a `pre-replace` snapshot when the old installation verifies cleanly; prints a warning when there are local modifications (overwrites in a v0.1-compatible way, without saving a dirty state).
+- diff and JSON remain zero-dependency; binary/oversized files show metadata only and are marked `truncated`; the audit text scan limit remains 1.5 MB.
+
+## Quick start
 
 ```bash
 npm install -g skilllocks@0.2.0
 skilllocks init
 skilllocks add /path/to/skilllocks/examples/demo-skill
 
-# 只检查：不写项目
+# Check only: writes nothing to the project
 skilllocks upgrade
 skilllocks upgrade my-skill --strict --json
 
-# 人工确认后应用
+# Apply after human confirmation
 skilllocks upgrade --apply --yes my-skill
 
-# 查看与回滚
+# View history and roll back
 skilllocks history my-skill
 skilllocks rollback my-skill
 skilllocks rollback my-skill --to s0001-49e058ff
 
-# 精确接受误报
-skilllocks allow my-skill REMOTE-EXEC SKILL.md:42 --reason "已对照上游发布页人工复核"
+# Precisely accept a false positive
+skilllocks allow my-skill REMOTE-EXEC SKILL.md:42 --reason "Manually reviewed against the upstream release page"
 skilllocks allow --list
 ```
 
-在 CI 中（Action 未升级到新 tag 前继续使用 v0.1.0 也可以工作；v0.2.0 的 Action 用法不变）：
+In CI (using v0.1.0 still works until the Action is bumped to the new tag; the v0.2.0 Action usage is unchanged):
 
 ```yaml
 - uses: IronWade/skilllocks@v0.2.0
@@ -46,41 +48,41 @@ skilllocks allow --list
     strict: true
 ```
 
-## 阻断与 allow 的语义
+## Blocking and allow semantics
 
-- 阻断按候选相对当前 effective findings 的新增项计算；默认只阻断 high，`--strict` 同时阻断 medium。
-- `allow` 不删除原始发现，只把它从 effective 中移除；`--json` 的 `allowed` 列出匹配项与理由。
-- `allow` 绑定当前 integrity 与精确片段。升级、替换或 `add --force` 都不会继承旧 allow：若候选里再次出现同一发现，会作为新增 high 阻断，必须重新复核。
-- `--accept-risk` 只放行当次 apply，不写 `auditAllow`，也不会自动保存为下一次的豁免。
-- 升级不执行评测脚本；应用后请运行 `skilllocks test`，评测脚本仍是任意代码、以当前用户权限运行。
+- Blocking is computed from findings newly added in the candidate relative to the current effective findings; by default only high blocks, and `--strict` also blocks medium.
+- `allow` does not delete the raw finding; it only removes it from the effective set; `allowed` in `--json` lists matched items and their reasons.
+- `allow` is bound to the current integrity and exact snippet. Upgrades, replacements, and `add --force` never inherit old allows: if the same finding appears again in a candidate, it blocks as a new high and must be reviewed again.
+- `--accept-risk` only allows that single apply; it does not write `auditAllow` and is not automatically saved as an exemption for next time.
+- Upgrades do not execute eval scripts; after applying, run `skilllocks test`. Eval scripts are still arbitrary code running with the current user's privileges.
 
-## 从 v0.1.0 升级
+## Upgrading from v0.1.0
 
-- 锁文件格式保持 `lockfileVersion: 1`；已有 `skills.lock.json` 可直接继续使用。
-- v0.1 安装的 skill 没有历史快照。第一次 `add --force`/`upgrade --apply` 会先保存当前干净状态，之后即可 `rollback`；首次直接 `rollback` 会提示无历史。
-- `upgrade` 只重新解析锁文件记录的 git/local 来源；`source` 的 git 条目现在会记录 `ref`（未指定为 `null`）。已发布 v0.1 的锁条没有 `ref` 时按远端默认分支解析。
-- `audit` 规则与 v0.1.0 相同，仍会在 20 个真实样本上给出 1 high + 0 medium（剩余 high 是官方文档中的 `curl | sh` 安装命令）。
+- The lockfile format remains `lockfileVersion: 1`; existing `skills.lock.json` files can be used as is.
+- Skills installed by v0.1 have no history snapshots. The first `add --force`/`upgrade --apply` first saves the current clean state, after which `rollback` works; a direct `rollback` on the first try reports that there is no history.
+- `upgrade` only re-resolves the git/local source recorded in the lockfile; git entries in `source` now record `ref` (`null` if unspecified). Lock entries published by v0.1 without `ref` resolve against the remote default branch.
+- The `audit` rules are the same as v0.1.0, and still yield 1 high + 0 medium on the 20 real samples (the remaining high is the `curl | sh` install command in official documentation).
 
-## 验证
+## Verification
 
-- 端到端测试：14 个用例；本机当前沙箱 13 通过 + 1 跳过（仅 “local git clone transport is unavailable in this sandbox” 的 git-source 传输用例因环境无法启动 MSYS git 管道而自动跳过；正常开发机/CI 应执行全部 14 个）。覆盖：
-  - 历史与回滚：分支父指针、`--to` 指定快照、本地改动拒绝回滚；
-  - allow：精确绑定、`--reason` 必填、`audit`/`test` 生效、`--list`、`add --force` 不继承；
-  - 集成：up-to-date、良性更新 diff、高危阻断、`--accept-risk`、回滚后再次升级、升级后 allow 失效并重新阻断；
-  - 二进制与超大文件仅展示元数据、hunk 上限；
-  - git 来源 ref/commit 检查（沙箱无法 clone 时跳过）。
-- `npm run lint` 通过；手工验证了 `upgrade`/`history`/`rollback`/`allow --list` 的文本输出与 0.2.0 版本号。
-- 真实 20 个社区 skill 的审计校准报告见 [AUDIT-REPORT.md](AUDIT-REPORT.md)。
+- End-to-end tests: 14 cases; on this machine's current sandbox, 13 pass + 1 skipped (only the git-source transport case "local git clone transport is unavailable in this sandbox" is skipped automatically because the environment cannot start MSYS git pipes; a normal development machine/CI should run all 14). Coverage:
+  - History and rollback: branch parent pointers, `--to` snapshot selection, refusal to roll back over local modifications;
+  - allow: exact binding, `--reason` required, effective in `audit`/`test`, `--list`, non-inheritance across `add --force`;
+  - Integration: up-to-date, benign update diff, high-risk blocking, `--accept-risk`, upgrading again after rollback, allow invalidated after upgrade and blocking again;
+  - Binary and oversized files show metadata only, hunk caps;
+  - git source ref/commit checks (skipped when the sandbox cannot clone).
+- `npm run lint` passes; the text output of `upgrade`/`history`/`rollback`/`allow --list` and the 0.2.0 version number were verified manually.
+- For the audit calibration report on the 20 real community skills, see [AUDIT-REPORT.md](AUDIT-REPORT.md).
 
-## 已知限制
+## Known limitations
 
-- `audit` 是启发式证据，不是沙箱或判决，可被改写/翻译/编码绕过，中文覆盖有限。
-- 仍无发布者签名/身份校验与 registry；git 来源锁定解析到的 commit，但不验证作者身份。签名与信任密钥计划在 v0.3。
-- 历史快照只在本地 `.skilllocks/history/<name>/`，不写进锁文件、不随仓库同步；干净 CI checkout 无法回滚本地历史。
-- 只支持串行命令、本地/git 来源，不做远程发现、自动跟随上游或后台自动更新。
-- 不解析二进制/图片/PDF 中的隐藏指令；超过 1.5 MB 的文本不审计；二进制或超过 3000 行的文件只显示 diff 元数据。
-- 锁文件、审计规则与 `allow` 都是可审计的本地文件；能改写整个仓库与锁文件的攻击者不受这些机制约束。
+- `audit` is heuristic evidence, not a sandbox or a verdict; it can be bypassed by rewriting/translation/encoding, and Chinese coverage is limited.
+- Still no publisher signatures/identity verification or registry; git sources pin the resolved commit but do not verify author identity. Signatures and trust keys are planned for v0.3.
+- History snapshots live only in local `.skilllocks/history/<name>/`; they are not written to the lockfile or synced with the repository, so a clean CI checkout cannot roll back local history.
+- Only serial commands and local/git sources are supported; no remote discovery, automatic upstream tracking, or background auto-updates.
+- Hidden instructions in binaries/images/PDFs are not parsed; text over 1.5 MB is not audited; binary files or files over 3000 lines show diff metadata only.
+- Lockfiles, audit rules, and `allow` are all auditable local files; attackers who can rewrite the whole repository and lockfile are not constrained by these mechanisms.
 
-## 许可证
+## License
 
 Apache-2.0

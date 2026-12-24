@@ -1,64 +1,66 @@
 # skilllocks v0.3.0
 
-发布日期：2026-12-24
+English | [简体中文](RELEASE-NOTES-v0.3.0_zh.md)
 
-发布者签名与信任根：用 Ed25519 把锁条目绑定到项目显式信任的公钥。
+Release date: 2026-12-24
 
-## 亮点
+Publisher signatures and trust roots: bind lock entries to public keys explicitly trusted by the project using Ed25519.
 
-- `skilllocks keygen [--out <dir>] [--force] [--json]`：生成 Ed25519 发布者密钥对，默认保存在 `~/.skilllocks/keys`（可用 `SKILLLOCKS_KEY_HOME` 覆盖）。私钥是以 `0600` 权限写出的 PKCS8 PEM（`<keyId 前 16 位>.key`），公钥描述为 `<keyId 前 16 位>.pub.json`；`keyId` 是 SPKI DER 公钥的 SHA-256。同名文件已存在时默认报错，`--force` 才覆盖。
-- `skilllocks sign [name...] [--key <file>] [--json]`：为已锁定且 `verify` 通过的 skill 写入可选 `signature` 锁字段。签名算法为 Ed25519，格式 `skilllocks-signature-v1`；签名载荷是规范 JSON `{format, name, version, integrity, files}`（`files` 按路径排序）的 UTF-8 字节。`sign` 不会自动信任公钥；安装内容有任何改动、缺失或多余文件时拒绝签名。
-- `skilllocks trust list/add/remove`：维护项目级 `skilllocks.trust.json`（`trustVersion: 1`，公钥按 `keyId` 索引并以 `algorithm + publicKey` 精确匹配）。`trust add` 校验公钥格式与 keyId 一致性，但**不校验发布者真实身份**；建议把 trust 文件提交到仓库并在 PR 中评审。
-- `skilllocks verify --require-signature` 与 `skilllocks test --require-signature`：要求每个已锁定 skill 具有受当前项目信任的有效签名。
-- 兼容且 fail-closed：默认 `verify`/`test` 仍放行未签名 skill（`test` 显示 `unsigned; not required`）；但只要条目**带了签名而密码学无效**（`signature-invalid`）或**签名公钥不在 trust store**（`untrusted-key`），默认即失败。
-- 升级与回滚的签名语义：候选的内容载荷与当前完全一致（例如只有 `source.commit` 变化）时保留原签名；内容载荷一旦变化，`upgrade --check` 报告 `signatureCleared: true` 并提示重签，`upgrade --apply` 后不携带旧签名。`rollback` 会同步恢复历史锁条目中的原签名；重签即可再次通过 `--require-signature`。
-- composite GitHub Action 新增 `require-signature` 输入（默认 `false`），可直接在 CI 中强制签名。
-- 锁文件仍为 `lockfileVersion: 1`，`signature` 是可选字段；未签名的 v0.1/v0.2 锁文件无需迁移。
+## Highlights
 
-## 快速开始
+- `skilllocks keygen [--out <dir>] [--force] [--json]`: generates an Ed25519 publisher key pair, stored by default in `~/.skilllocks/keys` (overridable with `SKILLLOCKS_KEY_HOME`). The private key is written as a PKCS8 PEM with `0600` permissions (`<first 16 chars of keyId>.key`), and the public key descriptor is `<first 16 chars of keyId>.pub.json`; `keyId` is the SHA-256 of the SPKI DER public key. If a file with the same name already exists, it errors by default; only `--force` overwrites.
+- `skilllocks sign [name...] [--key <file>] [--json]`: writes an optional `signature` lock field for a locked skill that passes `verify`. The signature algorithm is Ed25519, format `skilllocks-signature-v1`; the signed payload is the UTF-8 bytes of the canonical JSON `{format, name, version, integrity, files}` (`files` sorted by path). `sign` does not automatically trust the public key; it refuses to sign when the installed content has any modification, missing file, or extra file.
+- `skilllocks trust list/add/remove`: maintains the project-level `skilllocks.trust.json` (`trustVersion: 1`; public keys are indexed by `keyId` and matched exactly on `algorithm + publicKey`). `trust add` validates the public key format and keyId consistency, but **does not verify the publisher's real identity**; committing the trust file to the repository and reviewing it in PRs is recommended.
+- `skilllocks verify --require-signature` and `skilllocks test --require-signature`: require every locked skill to have a valid signature trusted by the current project.
+- Compatible and fail-closed: by default `verify`/`test` still allow unsigned skills (`test` shows `unsigned; not required`); however, if an entry **carries a signature that is cryptographically invalid** (`signature-invalid`) or **the signing public key is not in the trust store** (`untrusted-key`), it fails by default.
+- Signature semantics for upgrade and rollback: when the candidate's content payload is identical to the current one (for example, only `source.commit` changed), the original signature is kept; once the content payload changes, `upgrade --check` reports `signatureCleared: true` and prompts for re-signing, and `upgrade --apply` does not carry over the old signature. `rollback` also restores the original signature from the historical lock entry; re-signing makes `--require-signature` pass again.
+- The composite GitHub Action gains a `require-signature` input (default `false`), so signatures can be enforced directly in CI.
+- Lockfiles remain `lockfileVersion: 1`, with `signature` as an optional field; unsigned v0.1/v0.2 lockfiles need no migration.
+
+## Quick start
 
 ```bash
 npm install -g skilllocks@0.3.0
 skilllocks init
 skilllocks add /path/to/skilllocks/examples/demo-skill
 
-# 1. 生成发布者密钥对（输出 keyId、私钥路径、公钥路径）
+# 1. Generate a publisher key pair (prints keyId, private key path, public key path)
 skilllocks keygen
 
-# 2. 为已锁定且 verify 干净的 skill 签名
+# 2. Sign locked skills that verify cleanly
 skilllocks sign
 
-# 3. 通过独立可信渠道核对公钥指纹后，把它加入项目 trust store
+# 3. After verifying the public key fingerprint through an independent trusted channel, add it to the project trust store
 skilllocks trust add ~/.skilllocks/keys/<key-id>.pub.json --label "my-release-key"
 
-# 4. 本地/CI 强制要求受信任签名
+# 4. Enforce trusted signatures locally/in CI
 skilllocks verify --require-signature
 skilllocks test --strict --require-signature
 
-# 查看与移除信任公钥
+# View and remove trusted public keys
 skilllocks trust list
 skilllocks trust list --json
-skilllocks trust remove <keyId|唯一前缀>
+skilllocks trust remove <keyId|unique prefix>
 ```
 
-为指定 skill 或指定密钥签名：
+Sign specific skills or with a specific key:
 
 ```bash
 skilllocks sign my-skill another-skill --key ~/.skilllocks/keys/<key-id>.key --json
 ```
 
-升级、回滚与重签：
+Upgrade, rollback, and re-sign:
 
 ```bash
-skilllocks upgrade --check my-skill           # 看 diff、审计增量；内容变化时提示需要重签
-skilllocks upgrade --apply --yes my-skill     # 内容变化后旧签名被清除
-skilllocks sign my-skill                      # 用新内容载荷重新签名
+skilllocks upgrade --check my-skill           # show diff and audit delta; prompts for re-signing when content changes
+skilllocks upgrade --apply --yes my-skill     # old signature is cleared when content changes
+skilllocks sign my-skill                      # re-sign with the new content payload
 skilllocks verify --require-signature
-skilllocks rollback my-skill                  # 恢复旧快照与旧签名
+skilllocks rollback my-skill                  # restore the old snapshot and old signature
 skilllocks test --strict --require-signature
 ```
 
-在 CI 中使用 composite Action：
+Using the composite Action in CI:
 
 ```yaml
 - uses: actions/checkout@v4
@@ -69,12 +71,12 @@ skilllocks test --strict --require-signature
     require-signature: true
 ```
 
-## 签名与信任语义
+## Signature and trust semantics
 
-- **签什么**：`{format: "skilllocks-signature-v1", name, version, integrity, files}`，其中 `files` 是锁条目的逐文件哈希，按路径排序后规范序列化。`source`、`description`、`auditAllow` 与 `signedAt` 不在载荷内：`allow` 接受误报不会使签名失效，而任何内容、版本或文件哈希变化都会使旧签名失效。
-- **信谁的**：`sign` 只把签名写入锁条目，不等于受信。只有 `skilllocks.trust.json` 中存在 `keyId` 相同、`algorithm: "ed25519"` 且 `publicKey` 完全一致的公钥，条目才显示受信任。仅签名未信任会在默认 `verify` 中失败（`untrusted-key`）。
-- **默认 vs 强制**：未签名条目在默认 `verify`/`test` 中兼容通过；`--require-signature` 让未签名条目报 `unsigned` 失败。`verify --json` 为每个已锁定 skill 输出 `signature: {signed, valid, trusted, keyId}`。
-- **JSON 示例**（`signature` 位于锁条目内）：
+- **What is signed**: `{format: "skilllocks-signature-v1", name, version, integrity, files}`, where `files` is the lock entry's per-file hashes, canonically serialized after sorting by path. `source`, `description`, `auditAllow`, and `signedAt` are not part of the payload: an `allow` that accepts a false positive does not invalidate the signature, whereas any change to content, version, or file hashes invalidates the old signature.
+- **Whom to trust**: `sign` only writes the signature into the lock entry; that does not make it trusted. An entry is shown as trusted only when `skilllocks.trust.json` contains a public key with the same `keyId`, `algorithm: "ed25519"`, and an exactly matching `publicKey`. Signed but untrusted fails in default `verify` (`untrusted-key`).
+- **Default vs. enforced**: unsigned entries pass compatibly in default `verify`/`test`; `--require-signature` makes unsigned entries fail with `unsigned`. `verify --json` outputs `signature: {signed, valid, trusted, keyId}` for each locked skill.
+- **JSON example** (`signature` lives inside the lock entry):
 
 ```json
 "signature": {
@@ -87,40 +89,40 @@ skilllocks test --strict --require-signature
 }
 ```
 
-- **升级/回滚**：候选载荷不变时沿用原签名；载荷变化时清除旧签名，不会把旧发布者签名沿用到新内容。回滚连同锁条目恢复旧签名与旧的 `auditAllow`。
-- **保护私钥**：私钥是未加密 PEM，权限 `0600` 只是文件系统层面的保护；不要把私钥提交进仓库、发到 CI 日志或随 artifact 上传。签名私钥应放在本机密钥目录或 CI secret 中。
-- **信任根在项目仓库**：`skilllocks.trust.json` 建议提交并像代码一样评审；如果攻击者能同时改写锁文件与 trust store，本地验证无法保护你。请通过发布页、GitHub Release 或线下渠道独立核对公钥指纹（`keyId`）后再 `trust add`。
+- **Upgrade/rollback**: when the candidate payload is unchanged, the original signature is kept; when the payload changes, the old signature is cleared, and the old publisher signature is never carried over to new content. Rollback restores the old signature and the old `auditAllow` along with the lock entry.
+- **Protect private keys**: private keys are unencrypted PEM; `0600` permissions are only filesystem-level protection. Do not commit private keys to repositories, post them in CI logs, or upload them with artifacts. Signing private keys should live in the local key directory or in CI secrets.
+- **Trust root lives in the project repository**: `skilllocks.trust.json` should be committed and reviewed like code; if an attacker can rewrite both the lockfile and the trust store, local verification cannot protect you. Independently verify the public key fingerprint (`keyId`) through the release page, GitHub Release, or offline channels before running `trust add`.
 
-## 从 v0.2.0 升级
+## Upgrading from v0.2.0
 
-- 升级包后无需迁移锁文件：`lockfileVersion` 仍为 `1`，已有未签名锁条目默认继续通过 `verify`/`test`。
-- 新项目或需要来源保证的项目：`keygen → sign → 独立渠道核对公钥 → trust add → --require-signature`。
-- 对已有 v0.2 项目首次签名时，请先确认 `verify` 干净，再 `sign`；不要把未经审阅的公钥直接 `trust add`。
-- Action 用法保持兼容；设置 `require-signature: true` 即启用强制签名。若期望所有团队项目强制签名，请同时在本地与 CI 使用 `--require-signature`。
-- `allow` 的语义与 v0.2 相同；它不影响签名有效性，也不会在升级/替换后继承。
+- No lockfile migration is needed after upgrading the package: `lockfileVersion` is still `1`, and existing unsigned lock entries continue to pass `verify`/`test` by default.
+- For new projects or projects that need provenance guarantees: `keygen → sign → verify the public key through an independent channel → trust add → --require-signature`.
+- When signing an existing v0.2 project for the first time, confirm `verify` is clean before running `sign`; do not `trust add` an unreviewed public key directly.
+- Action usage remains compatible; set `require-signature: true` to enforce signatures. If all team projects should require signatures, use `--require-signature` both locally and in CI.
+- `allow` semantics are the same as v0.2; it does not affect signature validity and is not inherited after upgrades/replacements.
 
-## 验证
+## Verification
 
-- 端到端测试共 17 个；本机当前沙箱 16 通过 + 1 跳过（仅 “local git clone transport is unavailable in this sandbox” 的 git-source 传输用例因环境无法启动 MSYS git 管道而自动跳过；正常开发机/CI 应执行全部 17 个）。
-- v0.3 新增 3 个用例：
-  - `v0.3 Ed25519 signing, trust store, and tamper detection`：keygen、sign、未信任默认拒绝、trust add/list、强制通过、改动 `lock.version` 触发 `signature-invalid`、移除信任后 `untrusted-key`；
-  - `v0.3 unsigned policy and sign refuses tampered skills`：默认放行 unsigned、`--require-signature` 拒绝未签名、篡改安装内容后 `sign` 拒绝且不写入签名、损坏的 trust/密钥报错；
-  - `v0.3 upgrade clears signatures on content changes and rollback restores them`：内容改动后 `upgrade --check` 报 `signatureCleared`，apply 清除旧签名且强制校验失败，重签恢复通过，rollback 恢复旧版本与旧签名。
-- `npm run lint` 通过（包含 `node --check src/lib/sign.js`）；手工验证 `keygen`/`sign`/`trust`/`verify --require-signature`/`--version` 输出。
-- 前序 14 个 v0.1/v0.2 用例继续覆盖锁文件、审计、评测、diff、history/rollback、allow 与 git 来源行为；20 个真实社区 skill 的审计校准报告见 [AUDIT-REPORT.md](AUDIT-REPORT.md)。
+- 17 end-to-end tests in total; on this machine's current sandbox, 16 pass + 1 skipped (only the git-source transport case "local git clone transport is unavailable in this sandbox" is skipped automatically because the environment cannot start MSYS git pipes; a normal development machine/CI should run all 17).
+- v0.3 adds 3 cases:
+  - `v0.3 Ed25519 signing, trust store, and tamper detection`: keygen, sign, untrusted rejected by default, trust add/list, enforcement passes, modifying `lock.version` triggers `signature-invalid`, removing trust yields `untrusted-key`;
+  - `v0.3 unsigned policy and sign refuses tampered skills`: unsigned allowed by default, `--require-signature` rejects unsigned, `sign` refuses after the installed content is tampered and writes no signature, corrupted trust/keys error;
+  - `v0.3 upgrade clears signatures on content changes and rollback restores them`: after a content change, `upgrade --check` reports `signatureCleared`, apply clears the old signature and the enforced check fails, re-signing restores passing, rollback restores the old version and old signature.
+- `npm run lint` passes (including `node --check src/lib/sign.js`); manually verified `keygen`/`sign`/`trust`/`verify --require-signature`/`--version` output.
+- The previous 14 v0.1/v0.2 cases continue to cover lockfiles, auditing, evals, diff, history/rollback, allow, and git source behavior; see [AUDIT-REPORT.md](AUDIT-REPORT.md) for the audit calibration report on 20 real community skills.
 
-## 已知限制
+## Known limitations
 
-- `audit` 仍是启发式证据，不是沙箱或判决，可被改写、翻译、编码绕过，中文覆盖有限；签名不改变这一点，也不替代审计、评测或沙箱执行。
-- 签名只证明持有对应私钥者对 `name/version/integrity/files` 载荷的认可，**不证明发布者真实身份，也不证明内容安全**；没有身份注册、信任发现、撤销列表、透明日志/可信时间戳、密钥轮换协议或多方门限签名。
-- 从 trust store 移除公钥会让旧签名不再受信，但不会追溯阻止已经应用的内容；私钥泄露后需要移除对应公钥、生成新密钥并重新签名/发布。
-- 私钥是未加密的 PKCS8 PEM（权限 `0600`）；私钥安全与公钥指纹的独立核对由使用者负责。
-- 默认仍允许未签名 skill 通过；需要强制签名时请显式使用 `--require-signature` 或 Action 的 `require-signature: true`。
-- `upgrade` 只重新解析锁文件记录的 git/local 来源，不远程发现版本、不自动跟随上游、不运行评测；签名只在本地校验，不提供发布者身份注册。
-- 历史快照只在本地 `.skilllocks/history/<name>/`，不写进锁文件、不随仓库同步；干净 CI checkout 没有本地历史可回滚。
-- 不解析二进制/图片/PDF 中的隐藏指令；超过 1.5 MB 的文本不审计；二进制或超过 3000 行的文件只显示 diff 元数据。
-- 能同时改写锁文件、trust store 与 skill 内容的攻击者不受本地校验约束。
+- `audit` remains heuristic evidence, not a sandbox or verdict; it can be bypassed by rewriting, translation, or encoding, and Chinese coverage is limited; signatures do not change that and do not replace auditing, evaluation, or sandboxed execution.
+- A signature only proves that the holder of the corresponding private key endorses the `name/version/integrity/files` payload; it **does not prove the publisher's real identity or that the content is safe**; there is no identity registry, trust discovery, revocation list, transparency log/trusted timestamp, key rotation protocol, or multi-party threshold signature.
+- Removing a public key from the trust store makes old signatures untrusted, but does not retroactively block content already applied; after a private key leak, remove the corresponding public key, generate a new key, and re-sign/republish.
+- Private keys are unencrypted PKCS8 PEM (`0600` permissions); the user is responsible for private key security and for independently verifying public key fingerprints.
+- Unsigned skills are still allowed by default; explicitly use `--require-signature` or the Action's `require-signature: true` when signatures must be enforced.
+- `upgrade` only re-resolves the git/local source recorded in the lockfile; it does not discover remote versions, follow upstream automatically, or run evals; signatures are verified locally only and provide no publisher identity registry.
+- History snapshots live only in local `.skilllocks/history/<name>/`, are not written to the lockfile, and are not synced with the repository; a clean CI checkout has no local history to roll back.
+- Hidden instructions in binaries/images/PDFs are not parsed; text over 1.5 MB is not audited; binary files or files over 3000 lines show diff metadata only.
+- Attackers who can rewrite the lockfile, trust store, and skill content simultaneously are not constrained by local verification.
 
-## 许可证
+## License
 
 Apache-2.0

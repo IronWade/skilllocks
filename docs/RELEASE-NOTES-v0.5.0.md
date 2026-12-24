@@ -1,5 +1,7 @@
 # skilllocks v0.5.0
 
+English | [简体中文](RELEASE-NOTES-v0.5.0_zh.md)
+
 **Static registries, offline mirrors, and ETag caching for Agent Skills supply chains.**
 
 v0.5 moves skilllocks from "lock and sign what you already have" to a small, open distribution layer you can host anywhere: a static read-only registry that is just `index.json` + `packages/`, with optional per-entry Ed25519 signatures, ETag caching for CI, and a one-command mirror for air-gapped or on-prem environments.
@@ -28,7 +30,7 @@ npm install -g skilllocks@latest
 skilllocks --version   # 0.5.0
 ```
 
-Existing lockfiles and workflows keep working unchanged. See the "静态只读 Registry 与离线镜像（v0.5）" section in [README](../README.md) and the full protocol in [docs/PRD.md](PRD.md) §5.4.
+Existing lockfiles and workflows keep working unchanged. See the "Static read-only registry and offline mirror (v0.5)" section in [README](../README.md#static-read-only-registry-and-offline-mirror-v05) and the full protocol in [docs/PRD.md](PRD.md) §5.4.
 
 ## Thanks
 

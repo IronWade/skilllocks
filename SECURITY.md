@@ -1,39 +1,41 @@
-# 安全策略
+# Security policy
 
-`skilllocks` 本身是一个供应链工具的早期版本，安全反馈非常重要。
+English | [简体中文](SECURITY_zh.md)
 
-## 支持的版本
+`skilllocks` is an early-stage supply-chain tool, so security reports are very important.
 
-| 版本 | 是否接收安全修复 |
+## Supported versions
+
+| Version | Security fixes accepted |
 |---|---|
-| 0.1.x | 是（当前唯一版本） |
+| 0.5.x | Yes (current supported release line) |
 
-## 如何私下报告
+## How to report privately
 
-请优先使用 GitHub 仓库的 **Security → Report a vulnerability**（私密漏洞报告）。如果仓库暂未提供该入口，请通过仓库维护者的公开联系方式沟通，并避免在公开 issue 中贴出可直接利用的绕过细节。
+Prefer the repository's **Security → Report a vulnerability** private advisory. If that entry is unavailable, contact the repository maintainer through a public contact channel and avoid posting directly exploitable bypass details in public issues.
 
-报告时请包含：
+Please include:
 
-- 受影响的版本与运行环境（Node 版本、操作系统）。
-- 最小复现：出问题的 `SKILL.md`/文件内容或命令（**脱敏**后的样本；不要发真实凭据）。
-- 期望结果与实际结果。
-- 你认为的影响范围。
+- Affected version and runtime environment (Node version, OS).
+- Minimal reproduction: the problematic `SKILL.md`/file content or command (**redacted** sample; never send real credentials).
+- Expected and actual results.
+- The impact you believe it has.
 
-## 我们在意的问题类型
+## What we care about
 
-- `audit` 漏报可被实际利用的提示词注入、隐瞒指令、凭据外发、隐藏字符等（尤其是能让用户明显低估风险的绕过）。
-- `verify` 在文件被修改、缺失、多出或未锁定时仍返回成功。
-- 锁文件/路径处理漏洞：路径穿越、符号链接逃逸、越界写入、临时目录竞态等。
-- 在明确设计之外执行代码：`skilllocks add/verify/audit/list` 不应执行来源 skill 的代码；`test` 执行 `evals/run.*` 是文档化行为。
-- 发布包或 GitHub Action 被注入/供应链污染。
+- `audit` misses practically exploitable prompt injection, concealment instructions, credential exfiltration, hidden characters, etc. (especially bypasses that clearly make users underestimate risk).
+- `verify` succeeds when files were modified, missing, extra, or unlocked.
+- Lockfile/path-handling flaws: path traversal, symlink escape, out-of-bounds writes, temp-directory races, etc.
+- Code execution outside the documented design: `skilllocks add/verify/audit/list` should not execute source-skill code; `test` running `evals/run.*` is documented behavior.
+- Injected or supply-chain-compromised release packages or GitHub Actions.
 
-## 不在范围内的已知设计
+## Known design outside scope
 
-- `evals/run.*` 与 `add`/`test` 执行的相关命令以当前用户权限运行，没有系统级隔离，这是当前版本的已知限制。
-- `audit` 是启发式证据，不是沙箱，不承诺拦截所有恶意 skill；公开讨论的规则极限通常算改进建议而非漏洞。
-- 运行时没有第三方依赖；开发用 Node 内置测试运行器的问题请报给 Node.js 上游。
-- 社会工程、物理访问、用户自愿关闭安全检查后造成的问题。
+- `evals/run.*` and related commands run by `add`/`test` run with the current user's permissions and have no OS-level isolation; this is a known limitation of the current version.
+- `audit` is heuristic evidence, not a sandbox, and does not promise to catch every malicious skill; public discussions of rule limits usually count as improvement suggestions.
+- There are no runtime third-party dependencies; report problems with Node's built-in test runner to Node.js upstream.
+- Social engineering, physical access, and issues after users voluntarily disable safety checks.
 
-## 响应
+## Response
 
-维护者会尽力确认并在修复后公开致谢（如你愿意）。这是维护者业余维护的项目，不承诺固定 SLA。
+Maintainers will do their best to confirm and credit reporters after a fix (if desired). This is a spare-time project; no fixed SLA is promised.

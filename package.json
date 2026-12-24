@@ -13,8 +13,13 @@
     "docs",
     "action.yml",
     "CHANGELOG.md",
+    "CHANGELOG_zh.md",
     "README.md",
+    "README_zh.md",
     "SECURITY.md",
+    "SECURITY_zh.md",
+    "CONTRIBUTING.md",
+    "CONTRIBUTING_zh.md",
     "LICENSE"
   ],
   "engines": {
