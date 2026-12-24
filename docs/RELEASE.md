@@ -2,7 +2,12 @@
 
 本文件记录 `skilllocks` v0.3.0 发布到 GitHub 与 npm 的可复跑流程。
 
-> 发布状态（2026-12-24）：v0.3.0 发布材料已就绪，待推送与发布。已发布版本：v0.1.0、v0.2.0（<https://github.com/IronWade/skilllocks/releases/tag/v0.2.0>；npm `latest` 在 v0.3.0 发布前为 `0.2.0`）。v0.3.0 发布完成后在此回填 GitHub Release、npm integrity/shasum 与冒烟结果。
+> 发布状态（2026-12-24）：**v0.3.0 已发布**。已发布版本：v0.1.0、v0.2.0、v0.3.0。
+>
+> 发布结果（2026-12-24）：
+> - GitHub Release：<https://github.com/IronWade/skilllocks/releases/tag/v0.3.0>（tag `v0.3.0` → commit `c707fb3`）；CI 在 Node 20/22/24 上通过（run `51534483709`）。
+> - npm `latest` = `0.3.0`（stage id `2ac5b496-c4b2-4512-84ce-f48d46c008b8`，网页 2FA 批准成功）：`integrity` = `sha512-076jAtCmztJ2DAQL1Yx9brWzuQzF9P+fSWlLVem+51vIhzPsY+EY4goN+Naa0SleGDc0Dfh7KjqwpCYyr/QaIg==`，`shasum` = `e8641333e00b73a5971cada689b29175d1498924`，27 files。
+> - 隔离安装冒烟（来自官方 registry 的 `skilllocks@0.3.0`，使用隔离 prefix 与全新缓存）：`skilllocks --version` = `0.3.0`；`init` / `add examples/demo-skill` 成功；`test --strict` 通过 1/1（0 high / 0 medium）；`verify --require-signature` 对未签名 skill 按预期失败；`keygen` / `sign` 成功；trust add 前 `verify --require-signature` 报 `untrusted-key`；`trust add` 后 `verify --require-signature` = `1/1 skills verified`；`test --strict --require-signature` 通过 1/1。临时签名密钥只放在 `.audit-lab/`，未提交。
 
 > 命名说明：项目最初叫 `skillpack`，发布前检查发现 npm 上已有同名包（`skillpack@0.1.3`），因此发布名改为 `skilllocks`。CLI 命令、包名、仓库名统一为 `skilllocks`。
 >
