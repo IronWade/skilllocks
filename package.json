@@ -1,7 +1,7 @@
 {
   "name": "skilllocks",
-  "version": "0.4.0",
-  "description": "Supply-chain tooling for Agent Skills: lock, sign, trust, verify, audit, test, diff, and rollback-ably upgrade skill packages before your agent loads them.",
+  "version": "0.5.0",
+  "description": "Supply-chain tooling for Agent Skills: lock, sign, trust, verify, audit, test, diff, rollback-ably upgrade, and distribute skill packages through static read-only registries with offline mirrors.",
   "type": "module",
   "bin": {
     "skilllocks": "./bin/skilllocks.js"
@@ -22,7 +22,7 @@
   },
   "scripts": {
     "test": "node test/skilllocks.test.js",
-    "lint": "node --check src/cli.js && node --check src/lib/audit.js && node --check src/lib/diff.js && node --check src/lib/history.js && node --check src/lib/lock.js && node --check src/lib/policy.js && node --check src/lib/sarif.js && node --check src/lib/sign.js && node --check src/lib/skill.js && node --check src/lib/upgrade.js && node --check src/lib/util.js && node --check src/lib/verify.js",
+    "lint": "node --check src/cli.js && node --check src/lib/audit.js && node --check src/lib/diff.js && node --check src/lib/history.js && node --check src/lib/lock.js && node --check src/lib/policy.js && node --check src/lib/registry.js && node --check src/lib/sarif.js && node --check src/lib/sign.js && node --check src/lib/skill.js && node --check src/lib/upgrade.js && node --check src/lib/util.js && node --check src/lib/verify.js",
     "prepublishOnly": "npm test"
   },
   "keywords": [
@@ -40,6 +40,10 @@
     "audit",
     "sarif",
     "policy",
+    "registry",
+    "static-hosting",
+    "offline",
+    "mirror",
     "github-action",
     "ai-agents"
   ],

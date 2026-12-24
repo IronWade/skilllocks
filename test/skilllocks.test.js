@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -9,6 +11,9 @@ import { main } from '../src/cli.js';
 import { computeTreeDiff } from '../src/lib/diff.js';
 
 const DEMO = fileURLToPath(new URL('../examples/demo-skill', import.meta.url));
+const PACKAGE_VERSION = JSON.parse(
+  fs.readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')
+).version;
 
 function tempProject(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skilllocks-test-'));
@@ -87,6 +92,62 @@ function readLock(root) {
 
 function writePolicy(root, policy, name = 'skilllocks.policy.json') {
   fs.writeFileSync(path.join(root, name), JSON.stringify(policy, null, 2), 'utf8');
+}
+
+function startStaticRegistry(t, dir) {
+  const stats = [];
+  const server = http.createServer((req, res) => {
+    const pathname = decodeURIComponent(new URL(req.url, 'http://local').pathname);
+    const rel = pathname.replace(/^\/+/, '');
+    const entry = { path: pathname, status: 500, etagHit: false };
+    stats.push(entry);
+    const base = path.resolve(dir);
+    const file = path.resolve(base, rel);
+    if (!rel || (file !== base && !file.startsWith(base + path.sep))) {
+      entry.status = 403;
+      res.statusCode = 403;
+      res.end('forbidden');
+      return;
+    }
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      entry.status = 404;
+      res.statusCode = 404;
+      res.end('not found');
+      return;
+    }
+    const body = fs.readFileSync(file);
+    const etag = `"${crypto.createHash('sha256').update(body).digest('hex').slice(0, 20)}"`;
+    if (req.headers['if-none-match'] === etag) {
+      entry.status = 304;
+      entry.etagHit = true;
+      res.statusCode = 304;
+      res.end();
+      return;
+    }
+    entry.status = 200;
+    res.statusCode = 200;
+    res.setHeader('etag', etag);
+    res.setHeader(
+      'content-type',
+      rel.endsWith('.json') ? 'application/json' : 'text/plain; charset=utf-8'
+    );
+    res.end(body);
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      const close = async () => {
+        if (!server.listening) return;
+        await new Promise((done) => {
+          server.close(() => done());
+          if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+        });
+      };
+      t.after(close);
+      resolve({ url: `http://127.0.0.1:${port}/`, stats, close });
+    });
+  });
 }
 
 test('init, add, lockfile shape, verify, and list', async (t) => {
@@ -1177,8 +1238,8 @@ test('v0.4 SARIF 2.1.0 output for verify, audit, test, and upgrade', async (t) =
   assert.equal(doc.version, '2.1.0');
   let runDoc = doc.runs[0];
   assert.equal(runDoc.tool.driver.name, 'skilllocks');
-  assert.equal(runDoc.tool.driver.version, '0.4.0');
-  assert.equal(runDoc.tool.driver.semanticVersion, '0.4.0');
+  assert.equal(runDoc.tool.driver.version, PACKAGE_VERSION);
+  assert.equal(runDoc.tool.driver.semanticVersion, PACKAGE_VERSION);
   assert.equal(runDoc.invocations[0].executionSuccessful, true);
   assert.deepEqual(runDoc.results, []);
   assert.equal(runDoc.properties.resultCount, 0);
@@ -1344,4 +1405,341 @@ test('v0.4 SARIF 2.1.0 output for verify, audit, test, and upgrade', async (t) =
   assert.equal(added.properties.skill, 'up-skill');
   assert.equal(added.locations[0].physicalLocation.artifactLocation.uri, 'skills/up-skill/SKILL.md');
   assert.ok(added.locations[0].physicalLocation.region.startLine >= 1);
+});
+
+test('v0.5 static registry: build, info, add, immutable versions, and upgrade', async (t) => {
+  const pub = tempProject(t);
+  const consumer = tempProject(t);
+  const reg = path.join(tempProject(t), 'registry');
+  let res = await run(pub, 'init');
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(pub, 'add', DEMO);
+  assert.equal(res.status, 0, res.stderr);
+
+  res = await run(pub, 'registry', 'build', '--out', reg, '--name', 'acme-skills', '--json');
+  assert.equal(res.status, 0, res.stderr);
+  let built = JSON.parse(res.stdout);
+  assert.equal(built.ok, true);
+  assert.equal(built.name, 'acme-skills');
+  assert.deepEqual(built.skills, [
+    {
+      name: 'demo-changelog',
+      version: '0.1.0',
+      integrity: readLock(pub).skills['demo-changelog'].integrity,
+      status: 'published',
+    },
+  ]);
+
+  const indexFile = path.join(reg, 'index.json');
+  let index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+  assert.equal(index.format, 'skilllocks-registry-v1');
+  assert.equal(index.name, 'acme-skills');
+  assert.equal(index.skills['demo-changelog'].latest, '0.1.0');
+  const v010 = index.skills['demo-changelog'].versions['0.1.0'];
+  assert.equal(v010.version, '0.1.0');
+  assert.equal(v010.source, undefined);
+  assert.ok(v010.files['SKILL.md']);
+  assert.ok(v010.files['scripts/changelog.mjs']);
+  assert.ok(fs.existsSync(path.join(reg, 'packages', 'demo-changelog', '0.1.0', 'SKILL.md')));
+
+  res = await run(pub, 'registry', 'info', reg, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  const info = JSON.parse(res.stdout);
+  assert.equal(info.name, 'acme-skills');
+  assert.equal(info.cached, false);
+  assert.deepEqual(info.skills[0].versions, ['0.1.0']);
+  assert.equal(info.skills[0].latest, '0.1.0');
+
+  // Existing registries are immutable unless --append is passed.
+  res = await run(pub, 'registry', 'build', '--out', reg, '--name', 'acme-skills');
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /not empty; pass --append/);
+  res = await run(pub, 'registry', 'info', reg, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(JSON.parse(res.stdout).skills[0].latest, '0.1.0');
+
+  await run(consumer, 'init');
+  res = await run(consumer, 'add', 'registry:demo-changelog@0.1.0', '--registry', reg, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  let lock = readLock(consumer);
+  const locked = lock.skills['demo-changelog'];
+  assert.equal(locked.version, '0.1.0');
+  assert.deepEqual(locked.source, {
+    type: 'registry',
+    registry: reg,
+    skill: 'demo-changelog',
+    version: '0.1.0',
+  });
+  assert.equal(locked.signature, undefined);
+  assert.equal(locked.integrity, readLock(pub).skills['demo-changelog'].integrity);
+  res = await run(consumer, 'verify', '--json');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  res = await run(consumer, 'test', '--strict');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+
+  // Publish 0.1.1 from the publisher by bumping the skill version.
+  const skillMd = path.join(pub, 'skills', 'demo-changelog', 'SKILL.md');
+  const original = fs.readFileSync(skillMd, 'utf8');
+  assert.match(original, /version: 0\.1\.0/);
+  fs.writeFileSync(
+    skillMd,
+    `${original.replace(/version: 0\.1\.0/, 'version: 0.1.1')}\nRegistry update line.\n`,
+    'utf8'
+  );
+  const staged11 = path.join(tempProject(t), 'demo-changelog');
+  fs.cpSync(path.join(pub, 'skills', 'demo-changelog'), staged11, { recursive: true });
+  res = await run(pub, 'add', staged11, '--name', 'demo-changelog', '--force');
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(pub, 'registry', 'build', '--out', reg, '--name', 'acme-skills', '--append', '--json');
+  assert.equal(res.status, 0, res.stderr);
+  built = JSON.parse(res.stdout);
+  assert.equal(built.skills[0].status, 'published');
+  assert.equal(built.skills[0].version, '0.1.1');
+  index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+  assert.deepEqual(Object.keys(index.skills['demo-changelog'].versions), ['0.1.0', '0.1.1']);
+  assert.equal(index.skills['demo-changelog'].latest, '0.1.1');
+  assert.ok(fs.existsSync(path.join(reg, 'packages', 'demo-changelog', '0.1.0', 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(reg, 'packages', 'demo-changelog', '0.1.1', 'SKILL.md')));
+
+  res = await run(consumer, 'upgrade', 'demo-changelog', '--check', '--registry', reg, '--json');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  let report = JSON.parse(res.stdout);
+  assert.equal(report.mode, 'check');
+  assert.equal(report.results[0].status, 'update-available');
+  assert.equal(report.results[0].newEntry.version, '0.1.1');
+  assert.ok(report.results[0].diff.files.some((f) => f.path === 'SKILL.md'));
+
+  res = await run(consumer, 'upgrade', 'demo-changelog', '--apply', '--yes', '--registry', reg, '--json');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  report = JSON.parse(res.stdout);
+  assert.equal(report.results[0].status, 'updated');
+  assert.equal(report.results[0].applied, true);
+  lock = readLock(consumer);
+  assert.equal(lock.skills['demo-changelog'].version, '0.1.1');
+  assert.deepEqual(lock.skills['demo-changelog'].source, {
+    type: 'registry',
+    registry: reg,
+    skill: 'demo-changelog',
+    version: '0.1.1',
+  });
+  assert.equal(
+    lock.skills['demo-changelog'].integrity,
+    index.skills['demo-changelog'].versions['0.1.1'].integrity
+  );
+  assert.match(fs.readFileSync(path.join(consumer, 'skills', 'demo-changelog', 'SKILL.md'), 'utf8'), /Registry update line\./);
+  res = await run(consumer, 'verify', '--json');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  res = await run(consumer, 'test', '--strict');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  res = await run(consumer, 'upgrade', '--check', '--registry', reg, '--json');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(JSON.parse(res.stdout).results[0].status, 'up-to-date');
+
+  // The same version cannot be republished with different bytes.
+  fs.appendFileSync(skillMd, '\nMutated without bumping version.\n');
+  const stagedMutated = path.join(tempProject(t), 'demo-changelog-mutated');
+  fs.cpSync(path.join(pub, 'skills', 'demo-changelog'), stagedMutated, { recursive: true });
+  res = await run(pub, 'add', stagedMutated, '--name', 'demo-changelog', '--force');
+  assert.equal(res.status, 0, res.stderr);
+  const indexBefore = fs.readFileSync(indexFile, 'utf8');
+  res = await run(pub, 'registry', 'build', '--out', reg, '--name', 'acme-skills', '--append', '--json');
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /already exists with different content; bump the version/);
+  assert.equal(fs.readFileSync(indexFile, 'utf8'), indexBefore);
+});
+
+test('v0.5 signed registry requires a trusted publisher and rejects tampered indexes', async (t) => {
+  const pub = tempProject(t);
+  const consumer = tempProject(t);
+  const reg = path.join(tempProject(t), 'signed-registry');
+  let res = await run(pub, 'init');
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(pub, 'add', DEMO);
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(pub, 'keygen', '--out', path.join(pub, '.keys'), '--json');
+  assert.equal(res.status, 0, res.stderr);
+  const key = JSON.parse(res.stdout);
+  res = await run(pub, 'trust', 'add', key.publicKeyPath, '--label', 'Registry Publisher', '--json');
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(pub, 'sign', 'demo-changelog', '--key', key.privateKeyPath, '--json');
+  assert.equal(res.status, 0, res.stderr);
+
+  res = await run(pub, 'registry', 'build', '--out', reg, '--name', 'signed', '--key', key.privateKeyPath, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  const indexFile = path.join(reg, 'index.json');
+  const index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+  const entry = index.skills['demo-changelog'].versions['0.1.0'];
+  assert.equal(entry.signature.keyId, key.keyId);
+  assert.equal(entry.signature.algorithm, 'ed25519');
+
+  await run(consumer, 'init');
+  // A valid but untrusted signature must be rejected.
+  res = await run(consumer, 'add', 'registry:demo-changelog', '--registry', reg);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /signed by untrusted key/);
+  assert.deepEqual(Object.keys(readLock(consumer).skills), []);
+  assert.ok(!fs.existsSync(path.join(consumer, 'skills', 'demo-changelog')));
+
+  res = await run(consumer, 'trust', 'add', key.publicKeyPath, '--label', 'Registry Publisher', '--json');
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(consumer, 'add', 'registry:demo-changelog', '--registry', reg, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  const lock = readLock(consumer);
+  assert.equal(lock.skills['demo-changelog'].signature.keyId, key.keyId);
+  res = await run(consumer, 'verify', '--require-signature', '--json');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const verified = JSON.parse(res.stdout);
+  assert.equal(verified.skills[0].signature.trusted, true);
+  res = await run(consumer, 'test', '--strict', '--require-signature');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+
+  // Tampered package bytes are caught before validation.
+  const badPayload = path.join(tempProject(t), 'bad-payload');
+  fs.cpSync(reg, badPayload, { recursive: true });
+  fs.appendFileSync(path.join(badPayload, 'packages', 'demo-changelog', '0.1.0', 'SKILL.md'), '\nTampered.\n');
+  const consumer2 = tempProject(t);
+  await run(consumer2, 'init');
+  await run(consumer2, 'trust', 'add', key.publicKeyPath, '--json');
+  res = await run(consumer2, 'add', 'registry:demo-changelog', '--registry', badPayload);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /registry integrity mismatch/);
+  assert.ok(!fs.existsSync(path.join(consumer2, 'skills', 'demo-changelog')));
+
+  // A tampered signature is rejected while validating the index.
+  const badSignature = path.join(tempProject(t), 'bad-signature');
+  fs.cpSync(reg, badSignature, { recursive: true });
+  const badSigIndex = JSON.parse(fs.readFileSync(path.join(badSignature, 'index.json'), 'utf8'));
+  const rawSig = Buffer.from(badSigIndex.skills['demo-changelog'].versions['0.1.0'].signature.signature, 'base64');
+  rawSig[0] ^= 0xff;
+  badSigIndex.skills['demo-changelog'].versions['0.1.0'].signature.signature = rawSig.toString('base64');
+  fs.writeFileSync(path.join(badSignature, 'index.json'), JSON.stringify(badSigIndex, null, 2), 'utf8');
+  res = await run(consumer2, 'registry', 'info', badSignature, '--json');
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /invalid signature/);
+
+  // Unsafe paths are rejected without touching their target.
+  const badPath = path.join(tempProject(t), 'bad-path');
+  fs.cpSync(reg, badPath, { recursive: true });
+  const badPathIndex = JSON.parse(fs.readFileSync(path.join(badPath, 'index.json'), 'utf8'));
+  badPathIndex.skills['demo-changelog'].versions['0.1.0'].files['../escape.md'] = `sha256-${'0'.repeat(64)}`;
+  fs.writeFileSync(path.join(badPath, 'index.json'), JSON.stringify(badPathIndex, null, 2), 'utf8');
+  res = await run(consumer2, 'registry', 'info', badPath, '--json');
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /unsafe file path/);
+  assert.ok(!fs.existsSync(path.join(path.dirname(badPath), 'escape.md')));
+});
+
+test('v0.5 HTTP registry: ETag cache, offline add, and mirror for air-gapped use', async (t) => {
+  const pub = tempProject(t);
+  const reg = path.join(tempProject(t), 'registry');
+  const cacheDir = path.join(tempProject(t), 'cache');
+  let res = await run(pub, 'init');
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(pub, 'add', DEMO);
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(pub, 'registry', 'build', '--out', reg, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  const index = JSON.parse(fs.readFileSync(path.join(reg, 'index.json'), 'utf8'));
+  const fileCount = Object.keys(index.skills['demo-changelog'].versions['0.1.0'].files).length;
+
+  const server = await startStaticRegistry(t, reg);
+  const url = server.url;
+
+  res = await run(pub, 'registry', 'info', url, '--cache-dir', cacheDir, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  let info = JSON.parse(res.stdout);
+  assert.equal(info.cached, false);
+  assert.equal(info.skills[0].name, 'demo-changelog');
+  assert.equal(info.skills[0].latest, '0.1.0');
+  assert.equal(info.registry, url.replace(/\/+$/, ''));
+  assert.ok(fs.existsSync(path.join(cacheDir, 'index')));
+  assert.equal(server.stats.filter((s) => s.path === '/index.json' && s.status === 200).length, 1);
+
+  // A second request revalidates with If-None-Match and consumes the 304.
+  res = await run(pub, 'registry', 'info', url, '--cache-dir', cacheDir, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  info = JSON.parse(res.stdout);
+  assert.equal(info.cached, true);
+  assert.equal(server.stats.filter((s) => s.path === '/index.json' && s.status === 304).length, 1);
+  assert.equal(server.stats.filter((s) => s.etagHit).length, 1);
+
+  const consumer = tempProject(t);
+  await run(consumer, 'init');
+  res = await run(consumer, 'add', 'registry:demo-changelog', '--registry', url, '--cache-dir', cacheDir, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(consumer, 'verify', '--json');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(readLock(consumer).skills['demo-changelog'].source.type, 'registry');
+  assert.ok(fs.existsSync(path.join(cacheDir, 'blobs')));
+
+  // From here on no network request may happen.
+  await server.close();
+  const requestsBeforeOffline = server.stats.length;
+
+  res = await run(pub, 'registry', 'info', url, '--offline', '--cache-dir', cacheDir, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(JSON.parse(res.stdout).cached, true);
+  assert.equal(server.stats.length, requestsBeforeOffline);
+
+  const offlineConsumer = tempProject(t);
+  await run(offlineConsumer, 'init');
+  res = await run(
+    offlineConsumer,
+    'add',
+    'registry:demo-changelog',
+    '--registry',
+    url,
+    '--offline',
+    '--cache-dir',
+    cacheDir,
+    '--json'
+  );
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(offlineConsumer, 'verify', '--json');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.equal(server.stats.length, requestsBeforeOffline);
+
+  // Offline without a warm cache fails cleanly and says how to fix it.
+  const cold = await run(
+    tempProject(t),
+    'registry',
+    'info',
+    url,
+    '--offline',
+    '--cache-dir',
+    path.join(tempProject(t), 'cold-cache'),
+    '--json'
+  );
+  assert.equal(cold.status, 1);
+  assert.match(cold.stderr, /offline: no cached index/);
+
+  // Mirroring works from the offline cache and produces a static registry.
+  const mirrorDir = path.join(tempProject(t), 'mirror');
+  res = await run(pub, 'mirror', url, '--out', mirrorDir, '--offline', '--cache-dir', cacheDir, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  const mirrored = JSON.parse(res.stdout);
+  assert.equal(mirrored.cached, true);
+  assert.equal(mirrored.files, fileCount);
+  assert.deepEqual(mirrored.skills, [
+    { name: 'demo-changelog', latest: '0.1.0', versions: ['0.1.0'] },
+  ]);
+  assert.ok(fs.existsSync(path.join(mirrorDir, 'index.json')));
+  assert.ok(fs.existsSync(path.join(mirrorDir, 'packages', 'demo-changelog', '0.1.0', 'SKILL.md')));
+  assert.equal(server.stats.length, requestsBeforeOffline);
+
+  const airgap = tempProject(t);
+  await run(airgap, 'init');
+  res = await run(airgap, 'add', 'registry:demo-changelog', '--registry', mirrorDir, '--offline');
+  assert.equal(res.status, 0, res.stderr);
+  res = await run(airgap, 'verify', '--json');
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+
+  // Non-empty mirror destinations need --force; then they are replaced.
+  res = await run(pub, 'mirror', url, '--out', mirrorDir, '--offline', '--cache-dir', cacheDir);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /not empty; pass --force/);
+  res = await run(pub, 'mirror', url, '--out', mirrorDir, '--force', '--offline', '--cache-dir', cacheDir, '--json');
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(JSON.parse(res.stdout).files, fileCount);
+  assert.equal(server.stats.length, requestsBeforeOffline);
 });

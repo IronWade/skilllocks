@@ -40,6 +40,14 @@ import {
 } from './lib/history.js';
 import { prepareUpgrade } from './lib/upgrade.js';
 import {
+  buildRegistry,
+  materializeRegistrySkill,
+  mirrorRegistry,
+  parseRegistrySpec,
+  readRegistryInfo,
+  resolveCacheDir,
+} from './lib/registry.js';
+import {
   TRUSTFILE,
   TRUST_VERSION,
   addTrustedKey,
@@ -73,6 +81,8 @@ const VALUE_FLAGS = new Set([
   'label',
   'policy',
   'sarif',
+  'registry',
+  'cache-dir',
 ]);
 
 function parseArgs(argv) {
@@ -111,12 +121,13 @@ function usage() {
 Usage:
   skilllocks init
   skilllocks add <git-url|dir> [--path <subdir>] [--name <name>] [--ref <git-ref>] [--force]
+  skilllocks add registry:<skill>[@<version>] --registry <url|dir> [--force] [--offline]
   skilllocks list
   skilllocks verify [--require-signature] [--policy <file>] [--sarif <file>] [--json]
   skilllocks audit [name...] [--strict] [--policy <file>] [--sarif <file>] [--json]
   skilllocks allow <skill> <rule> <file:line> --reason <why>
   skilllocks allow --list [name...] [--json]
-  skilllocks upgrade [name...] [--check | --apply --yes] [--strict] [--accept-risk] [--policy <file>] [--sarif <file>] [--json]
+  skilllocks upgrade [name...] [--check | --apply --yes] [--strict] [--accept-risk] [--policy <file>] [--registry <url|dir>] [--offline] [--sarif <file>] [--json]
   skilllocks history [name...] [--json]
   skilllocks rollback <name> [--to <snapshot>] [--json]
   skilllocks test [name...] [--strict] [--require-signature] [--timeout <ms>] [--policy <file>] [--sarif <file>]
@@ -126,6 +137,9 @@ Usage:
   skilllocks trust add <public-key.json> [--label <name>] [--json]
   skilllocks trust remove <keyId|prefix> [--json]
   skilllocks policy [--policy <file>] [--strict] [--json]
+  skilllocks registry build [project-dir] --out <dir> [--name <name>] [--append] [--key <file>] [--json]
+  skilllocks registry info <url|dir> [--offline] [--cache-dir <dir>] [--json]
+  skilllocks mirror <url|dir> --out <dir> [--all] [--force] [--offline] [--cache-dir <dir>] [--json]
 
 Global options:
   --cwd <dir>      project root (default: current directory)
@@ -136,18 +150,19 @@ Files:
   skills.lock.json        lockfile: version, source, integrity, per-file hashes, signatures
   skills/<name>/          installed skill packages
   .skilllocks/             staging, snapshots and rollback history
+  .skilllocks/cache/       registry index metadata and content-addressed package blobs
   skilllocks.trust.json   trusted publisher public keys (commit and review this file)
   skilllocks.policy.json  optional team gate: failOn, requireSignature, disabledRules, ruleSeverities, plugins
 
 Commands:
   init      create skills.lock.json and skills/
-  add       copy a skill into skills/ and lock its exact file hashes
+  add       copy a skill into skills/ and lock its exact file hashes (git, local, or registry:<skill>)
   list      list locked skills
   verify    fail if any locked file is missing, modified, extra, locked signature is
             invalid/untrusted, or unlocked
   audit     heuristic scan for prompt injection, exfiltration, dangerous commands, secrets
   allow     acknowledge one specific audit finding, bound to the locked hash
-  upgrade   check for upstream changes, show diff + audit delta, optionally apply
+  upgrade   check for upstream changes (git/local/registry), show diff + audit delta, optionally apply
   history   list recorded snapshots for locked skills
   rollback  restore a clean previous snapshot (default: the one before current)
   test      run verify + signature + frontmatter checks + audit + optional evals
@@ -155,14 +170,23 @@ Commands:
   sign      sign locked skills whose files verify; trust is managed separately
   trust     list, add, or remove publisher public keys in skilllocks.trust.json
   policy    validate and show the effective team policy, audit plugins, and rule severities
+  registry  build a static read-only registry from locked skills, or inspect one
+  mirror    download a registry (latest versions by default) into a local static registry for offline use
 
 Signature options:
   --require-signature  reject unsigned skills in verify and test
   --key <file>         private key for sign (default: the only key in ~/.skilllocks/keys)
+                       or for registry build (re-sign every published entry)
 
 Policy and reporting options:
   --policy <file>      team policy file (default: skilllocks.policy.json in the project root)
   --sarif <file>       also write a SARIF 2.1.0 report (verify, audit, test, upgrade)
+
+Registry options:
+  --registry <url|dir>  static registry base (index.json) or mirror directory
+  --cache-dir <dir>     registry cache directory (default: .skilllocks/cache, or $SKILLLOCKS_CACHE_DIR)
+  --offline             use only the cached index and blobs; never touch the network
+  --no-cache            do not read or write the registry cache (online only)
 `;
 }
 
@@ -170,8 +194,15 @@ function projectRoot(flags) {
   return resolveRoot(flags.cwd);
 }
 
+function registryCacheDir(root, flags) {
+  return resolveCacheDir(root, flags['cache-dir']);
+}
+
 function sourceLabel(source) {
   if (!source) return 'unknown';
+  if (source.type === 'registry') {
+    return `registry:${source.skill}@${source.version}`;
+  }
   if (source.type === 'git') {
     const sub = source.path && source.path !== '.' ? `#${source.path}` : '';
     return `${source.url}${sub}@${String(source.commit || '').slice(0, 7)}`;
@@ -198,22 +229,45 @@ function cmdInit(root) {
   return 0;
 }
 
-function cmdAdd(root, positional, flags) {
+async function cmdAdd(root, positional, flags) {
   const sourceArg = positional[0];
   if (!sourceArg) {
     throw new Error(
-      'usage: skilllocks add <git-url|dir> [--path <subdir>] [--name <name>] [--ref <git-ref>] [--force]'
+      'usage: skilllocks add <git-url|dir|registry:<skill>[@<version>]> [--path <subdir>] [--name <name>] [--ref <git-ref>] [--registry <url|dir>] [--force]'
     );
   }
   const lockExisted = fs.existsSync(lockPath(root));
   const lock = loadLock(root);
-  const materialized = materializeSource(root, sourceArg, {
-    path: flags.path,
-    ref: flags.ref,
-  });
+  const registrySpec = parseRegistrySpec(sourceArg);
+  let materialized;
+  if (registrySpec) {
+    if (!flags.registry) {
+      throw new Error('registry: sources need --registry <url|dir>');
+    }
+    if (flags.path || flags.ref) {
+      throw new Error('--path and --ref cannot be used with registry: sources');
+    }
+    materialized = await materializeRegistrySkill(root, {
+      registry: flags.registry,
+      skill: registrySpec.skill,
+      version: registrySpec.version,
+      cacheDir: registryCacheDir(root, flags),
+      offline: !!flags.offline,
+      cache: !flags['no-cache'],
+      trust: loadTrust(root),
+    });
+  } else {
+    materialized = materializeSource(root, sourceArg, {
+      path: flags.path,
+      ref: flags.ref,
+    });
+  }
   try {
     const meta = readSkillMeta(materialized.dir);
-    const name = String(flags.name || meta.name || '').trim();
+    if (registrySpec && flags.name && flags.name !== meta.name) {
+      throw new Error(`--name cannot rename registry skill "${meta.name}"`);
+    }
+    const name = String(registrySpec ? meta.name : flags.name || meta.name || '').trim();
     assertValidName(name);
     if (lock.skills[name] && !flags.force) {
       throw new Error(`skill "${name}" is already locked; use --force to replace it`);
@@ -245,6 +299,15 @@ function cmdAdd(root, positional, flags) {
     }
 
     const { entry } = buildLockEntry(materialized.dir, materialized.source);
+    if (materialized.indexEntry) {
+      if (
+        entry.integrity !== materialized.indexEntry.integrity ||
+        entry.version !== materialized.indexEntry.version
+      ) {
+        throw new Error(`registry entry ${name}@${materialized.indexEntry.version} does not match the downloaded payload`);
+      }
+      if (materialized.signature) entry.signature = materialized.signature;
+    }
     swapSkillDir(root, name, materialized.dir);
     lock.skills[name] = entry;
     if (!lockExisted) fs.mkdirSync(skillsDir(root), { recursive: true });
@@ -907,10 +970,16 @@ async function cmdUpgrade(root, positional, flags) {
   const results = [];
   for (const name of names) {
     const oldEntry = lock.skills[name];
-    const prep = prepareUpgrade(root, name, oldEntry, {
+    const prep = await prepareUpgrade(root, name, oldEntry, {
       strict: !!flags.strict,
       rules: ctx.rules,
       failOn: ctx.failOn,
+      trust: loadTrust(root),
+      requireSignature: ctx.requireSignature,
+      registryOverride: flags.registry || null,
+      cacheDir: registryCacheDir(root, flags),
+      offline: !!flags.offline,
+      cache: !flags['no-cache'],
     });
     let result;
     try {
@@ -1096,6 +1165,99 @@ async function cmdPolicy(root, flags) {
   return 0;
 }
 
+async function cmdRegistry(root, positional, flags) {
+  const sub = positional[0];
+  if (sub === 'build') {
+    const rest = positional.slice(1);
+    if (rest.length > 1) {
+      throw new Error(
+        'usage: skilllocks registry build [project-dir] --out <dir> [--name <name>] [--append] [--key <file>] [--json]'
+      );
+    }
+    if (!flags.out) throw new Error('registry build requires --out <dir>');
+    if (flags.registry) throw new Error('registry build does not take --registry');
+    const project = rest[0] ? path.resolve(root, rest[0]) : root;
+    const result = buildRegistry({
+      projectRoot: project,
+      outDir: flags.out,
+      name: flags.name,
+      append: !!flags.append,
+      keyFile: flags.key,
+      cwd: process.cwd(),
+    });
+    if (flags.json) {
+      console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+      return 0;
+    }
+    console.log(`registry ${result.name} at ${result.outDir}`);
+    console.log(`  index: ${result.indexFile}`);
+    for (const s of result.skills) {
+      console.log(`  ${s.status.padEnd(9)} ${s.name}@${s.version} (${s.integrity.slice(0, 19)}...)`);
+    }
+    return 0;
+  }
+  if (sub === 'info') {
+    if (positional.length !== 2) {
+      throw new Error(
+        'usage: skilllocks registry info <registry-url|registry-dir> [--offline] [--cache-dir <dir>] [--json]'
+      );
+    }
+    const info = await readRegistryInfo(root, {
+      registry: positional[1],
+      cacheDir: registryCacheDir(root, flags),
+      offline: !!flags.offline,
+      cache: !flags['no-cache'],
+    });
+    if (flags.json) {
+      console.log(JSON.stringify({ ok: true, ...info }, null, 2));
+      return 0;
+    }
+    console.log(`registry: ${info.name} (${info.registry})`);
+    console.log(`  updatedAt: ${info.updatedAt}${info.cached ? ' (cached)' : ''}`);
+    if (info.skills.length === 0) {
+      console.log('  skills: none');
+    } else {
+      for (const s of info.skills) {
+        console.log(
+          `  ${s.name}@${s.latest}  versions: ${s.versions.join(', ')}${s.description ? ` — ${s.description}` : ''}`
+        );
+      }
+    }
+    return 0;
+  }
+  throw new Error(
+    'usage: skilllocks registry <build|info> ...\n  build [project-dir] --out <dir> [--name <name>] [--append] [--key <file>]\n  info <registry-url|registry-dir> [--offline] [--cache-dir <dir>]'
+  );
+}
+
+async function cmdMirror(root, positional, flags) {
+  if (positional.length !== 1) {
+    throw new Error(
+      'usage: skilllocks mirror <registry-url|registry-dir> --out <dir> [--all] [--force] [--offline] [--cache-dir <dir>] [--json]'
+    );
+  }
+  if (!flags.out) throw new Error('mirror requires --out <dir>');
+  const result = await mirrorRegistry(root, {
+    registry: positional[0],
+    outDir: flags.out,
+    cwd: process.cwd(),
+    all: !!flags.all,
+    force: !!flags.force,
+    cacheDir: registryCacheDir(root, flags),
+    offline: !!flags.offline,
+    cache: !flags['no-cache'],
+  });
+  if (flags.json) {
+    console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+    return 0;
+  }
+  console.log(`mirrored ${result.registry} -> ${result.outDir}`);
+  console.log(`  registry: ${result.name}; ${result.skills.length} skill(s), ${result.files} file(s), ${result.bytes} byte(s)`);
+  for (const s of result.skills) console.log(`  ${s.name}: ${s.versions.join(', ')} (latest ${s.latest})`);
+  if (result.cached) console.log('  (index served from cache)');
+  return 0;
+}
+
 export async function main(argv) {
   // `--cwd` is documented as a global option, so accept it before the command
   // (`skilllocks --cwd DIR verify`) as well as after it (`skilllocks verify --cwd DIR`).
@@ -1153,6 +1315,10 @@ export async function main(argv) {
       return cmdTrust(root, positional, flags);
     case 'policy':
       return cmdPolicy(root, flags);
+    case 'registry':
+      return cmdRegistry(root, positional, flags);
+    case 'mirror':
+      return cmdMirror(root, positional, flags);
     default:
       throw new Error(`unknown command "${command}"\n\n${usage()}`);
   }

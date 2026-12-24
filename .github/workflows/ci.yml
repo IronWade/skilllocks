@@ -21,6 +21,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
+      - name: Syntax check
+        run: npm run lint
       - name: Unit and end-to-end tests
         run: npm test
       - name: CLI smoke test in a fresh project

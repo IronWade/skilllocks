@@ -10,7 +10,8 @@ import {
   summarize,
 } from './audit.js';
 import { computeTreeDiff } from './diff.js';
-import { signingPayload } from './sign.js';
+import { loadTrust, signingPayload } from './sign.js';
+import { materializeRegistrySkill } from './registry.js';
 
 function materializeLockedSource(root, entry) {
   const source = entry.source;
@@ -35,7 +36,7 @@ function materializeLockedSource(root, entry) {
  * Fetch the upstream candidate and compute its diff + audit delta without
  * touching skills/<name> or the lockfile. The caller must call cleanup().
  */
-export function prepareUpgrade(root, name, entry, opts = {}) {
+export async function prepareUpgrade(root, name, entry, opts = {}) {
   const installedDir = path.join(skillsDir(root), name);
   const installedProblems = verifySkillDir(installedDir, entry);
   if (installedProblems.length > 0) {
@@ -61,11 +62,47 @@ export function prepareUpgrade(root, name, entry, opts = {}) {
 
   let materialized = null;
   try {
-    materialized = materializeLockedSource(root, entry);
-    validatePayload(materialized.dir);
-    const { entry: candidateEntry } = buildLockEntry(materialized.dir, materialized.source);
+    let candidateEntry;
+    if (entry.source?.type === 'registry') {
+      const regSource = entry.source;
+      if (!regSource.skill) throw new Error('registry source is missing its skill name');
+      materialized = await materializeRegistrySkill(root, {
+        registry: opts.registryOverride || regSource.registry,
+        skill: regSource.skill,
+        version: null,
+        cacheDir: opts.cacheDir,
+        offline: opts.offline,
+        cache: opts.cache,
+        trust: opts.trust || loadTrust(root),
+        requireSignature: !!opts.requireSignature,
+      });
+      validatePayload(materialized.dir);
+      const built = buildLockEntry(materialized.dir, materialized.source);
+      if (built.meta.name !== name) {
+        throw new Error(`registry skill "${regSource.skill}" resolves to SKILL.md name "${built.meta.name}"`);
+      }
+      const expected = materialized.indexEntry;
+      if (
+        built.entry.integrity !== expected.integrity ||
+        JSON.stringify(built.entry.files) !== JSON.stringify(expected.files) ||
+        built.entry.version !== expected.version
+      ) {
+        throw new Error(`registry entry ${regSource.skill}@${expected.version} does not match the downloaded payload`);
+      }
+      candidateEntry = built.entry;
+      if (materialized.signature) candidateEntry.signature = materialized.signature;
+    } else {
+      materialized = materializeLockedSource(root, entry);
+      validatePayload(materialized.dir);
+      candidateEntry = buildLockEntry(materialized.dir, materialized.source).entry;
+    }
     let signatureCleared = false;
-    if (entry.signature) {
+    if (materialized.signature) {
+      // Registry entries carry the publisher signature shipped in the signed
+      // index; materializeRegistrySkill already verified it against the trust
+      // store.
+      candidateEntry.signature = materialized.signature;
+    } else if (entry.signature) {
       try {
         if (signingPayload(name, candidateEntry).equals(signingPayload(name, entry))) {
           // Source metadata (for example a git commit) may move without changing

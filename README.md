@@ -5,7 +5,7 @@
 [![node](https://img.shields.io/node/v/skilllocks.svg)](https://www.npmjs.com/package/skilllocks)
 [![license](https://img.shields.io/npm/l/skilllocks.svg)](LICENSE)
 
-> Agent Skills 的 lockfile、完整性校验、Ed25519 发布者签名、安全审计（团队策略 + 插件）、回归评测、可回滚更新与 SARIF 输出 —— 在你把 skill 交给 Agent 之前，先把供应链管住。
+> Agent Skills 的 lockfile、完整性校验、Ed25519 发布者签名、安全审计（团队策略 + 插件）、回归评测、可回滚更新、SARIF 输出，以及静态只读 registry 与离线镜像 —— 在你把 skill 交给 Agent 之前，先把供应链管住。
 
 `skilllocks` 是一个零运行时依赖的 Node.js CLI（Node ≥ 20）。它把散落在 git 仓库、聊天记录和网盘里的 Agent Skill 文件夹，变成可锁定、可验证签名、可审计、可评测、可安全升级的包。
 
@@ -21,6 +21,9 @@ skilllocks test       # 完整性 + frontmatter + 审计 + skill 自带评测
 skilllocks upgrade    # 默认只检查：上游 diff + 审计增量，不修改任何文件
 skilllocks policy     # 查看生效的团队策略、已加载插件与生效规则（v0.4）
 skilllocks audit --sarif skilllocks.sarif   # 生成 SARIF 2.1.0，供 GitHub code scanning 消费（v0.4）
+skilllocks registry build --out ./registry  # 把已锁定并校验通过的 skill 发布为静态只读 registry（v0.5）
+skilllocks add registry:demo-changelog --registry https://skills.example.com/registry/
+skilllocks mirror https://skills.example.com/registry/ --out ./skills-mirror  # 离线镜像（v0.5）
 ```
 
 ## 为什么做这个
@@ -32,7 +35,7 @@ Agent Skill 不是普通文档，而是**会被 Agent 当成指令执行的内�
 3. **上线前的门禁**：提示词注入、隐蔽指令、向外部发送密钥、`curl | bash`、硬编码 token，以及一次改动后的能力回归。
 4. **可控的更新**：上游改了指令或脚本，更新前能看到文件 diff 和新增的审计发现吗？升级后还能回滚吗？
 
-`skilllocks` 的答案是：`skills.lock.json`（版本 + 来源 + 逐文件哈希 + 聚合哈希 + 可选 Ed25519 发布者签名）+ 项目级信任公钥 + 启发式审计 + 可插拔的评测 runner + 升级前 diff / 审计增量 + 本地版本快照与回滚。
+`skilllocks` 的答案是：`skills.lock.json`（版本 + 来源 + 逐文件哈希 + 聚合哈希 + 可选 Ed25519 发布者签名）+ 项目级信任公钥 + 启发式审计 + 可插拔的评测 runner + 升级前 diff / 审计增量 + 本地版本快照与回滚 + 静态只读 registry 与离线镜像。
 
 ## 安装
 
@@ -82,7 +85,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: IronWade/skilllocks@v0.4.0
+      - uses: IronWade/skilllocks@v0.5.0
         with:
           cwd: .
           strict: true
@@ -107,7 +110,7 @@ skilllocks add git@github.com:acme/skills.git --path skills/code-review --ref v1
 skills.lock.json          # 锁文件（建议提交到 git）
 skills/<name>/            # 安装好的 skill（建议提交，保证 CI 可离线验证）
 skilllocks.trust.json     # 受信任的发布者公钥（建议提交，像代码一样在 PR 中审查）
-.skilllocks/               # 暂存区与版本历史快照（建议加入你的 .gitignore）
+.skilllocks/               # 暂存区、版本历史快照与 registry 缓存（建议加入你的 .gitignore）
 ```
 
 ## 命令
@@ -115,7 +118,7 @@ skilllocks.trust.json     # 受信任的发布者公钥（建议提交，像代�
 | 命令 | 作用 | 失败条件 |
 |---|---|---|
 | `skilllocks init` | 创建 `skills.lock.json` 与 `skills/` | 锁文件损坏 |
-| `skilllocks add <git-url\|dir> [--path <subdir>] [--name <name>] [--ref <ref>] [--force]` | 复制 skill，计算哈希并写入锁文件 | 已存在且未加 `--force`；找不到/多个 `SKILL.md`；符号链接；单文件 > 5 MB 或单 skill > 25 MB |
+| `skilllocks add <git-url\|dir\|registry:name[@version]> [--path <subdir>] [--name <name>] [--ref <ref>] [--force] [--registry <url\|dir>] [--offline] [--no-cache] [--cache-dir <dir>]` | 复制 skill（或从只读 registry 解包并校验），计算哈希并写入锁文件 | 已存在且未加 `--force`；找不到/多个 `SKILL.md`；符号链接；单文件 > 5 MB 或单 skill > 25 MB；registry 来源缺少 `--registry`、试图用 `--name` 重命名、带签名的条目不受信任、index/文件哈希不符、路径非法 |
 | `skilllocks list` | 列出已锁定的 skill | — |
 | `skilllocks verify [--require-signature] [--policy <file>] [--json] [--sarif <file>]` | 校验每个文件与锁文件一致，检测未锁定的目录，并校验已有签名与信任状态 | 缺失、被改、多出文件、聚合哈希不符、未登记目录、已签名但无效或不受信任；`--require-signature` 或策略要求时还会拒绝未签名 |
 | `skilllocks audit [name...] [--strict] [--policy <file>] [--json] [--sarif <file>]` | 按策略扫描所有文本文件与 frontmatter；已 `allow` 的精确发现不计入失败 | 默认存在未接受的 high；`--strict` 时 medium 也失败；策略可改阈值、禁用规则、调整级别、加载插件 |
@@ -123,8 +126,8 @@ skilllocks.trust.json     # 受信任的发布者公钥（建议提交，像代�
 | `skilllocks policy [--policy <file>] [--strict] [--json]` | 显示生效的策略文件、失败阈值、签名要求、插件、禁用/调级规则与生效规则列表（v0.4） | 策略文件缺失或校验失败、插件加载失败 |
 | `skilllocks allow <skill> <RULE> <file:line> --reason <why>` | 人工复核后接受当前 lock 中的一条精确审计发现，写入 `auditAllow` | 缺少 `--reason`、安装内容 verify 不通过、没有匹配的原始发现 |
 | `skilllocks allow --list [name...] [--json]` | 列出已记录的接受项与理由 | 未知 skill |
-| `skilllocks upgrade [name...] [--check] [--strict] [--policy <file>] [--json] [--sarif <file>]` | 默认即 `--check`：重新解析锁定来源，展示文件级 diff、审计增量与阻断项；不改文件 | 任一 skill 出现新增阻断项（high；`--strict` 含 medium；策略可改阈值/规则/插件）或解析错误 |
-| `skilllocks upgrade --apply --yes [name...] [--strict] [--accept-risk] [--json]` | 在快照保护下应用更新；默认拒绝新增 high，`--accept-risk` 显式覆盖阻断 | 缺少 `--yes`；新增阻断项且未 `--accept-risk`；解析或写入失败 |
+| `skilllocks upgrade [name...] [--check] [--strict] [--policy <file>] [--registry <url\|dir>] [--offline] [--no-cache] [--cache-dir <dir>] [--json] [--sarif <file>]` | 默认即 `--check`：重新解析锁定来源（registry 来源默认读锁中记录的 registry，`--registry` 可覆盖），展示文件级 diff、审计增量与阻断项；不改文件 | 任一 skill 出现新增阻断项（high；`--strict` 含 medium；策略可改阈值/规则/插件）或解析错误 |
+| `skilllocks upgrade --apply --yes [name...] [--strict] [--accept-risk] [--registry <url\|dir>] [--offline] [--no-cache] [--cache-dir <dir>] [--json]` | 在快照保护下应用更新；默认拒绝新增 high，`--accept-risk` 显式覆盖阻断 | 缺少 `--yes`；新增阻断项且未 `--accept-risk`；解析或写入失败 |
 | `skilllocks history [name...] [--json]` | 查看本地快照历史（id、时间、动作、父快照、版本、integrity） | 未知 skill |
 | `skilllocks rollback <name> [--to <snapshot>] [--json]` | 回滚到上一个快照；`--to` 可指定完整 id 或唯一前缀；更新 lockfile 保持可用 | 无历史、快照指定错误、当前安装有本地改动或内容损坏 |
 | `skilllocks keygen [--out <dir>] [--force] [--json]` | 生成 Ed25519 密钥对；默认私钥与公钥文件写到 `~/.skilllocks/keys/` | 写密钥失败 |
@@ -132,8 +135,11 @@ skilllocks.trust.json     # 受信任的发布者公钥（建议提交，像代�
 | `skilllocks trust [list] [--json]` | 列出项目 `skilllocks.trust.json` 中受信任的公钥 | trust 文件损坏 |
 | `skilllocks trust add <public-key.json> [--label <name>] [--json]` | 把发布者公钥文件加入 `skilllocks.trust.json` | 公钥格式/类型/keyId 不符、文件不可读 |
 | `skilllocks trust remove <keyId\|prefix> [--json]` | 从 `skilllocks.trust.json` 移除受信任公钥 | 未知前缀或有歧义 |
+| `skilllocks registry build [project-dir] --out <dir> [--name <name>] [--append] [--key <file>]` | 把发布项目的已锁定 skill 构建为静态只读 registry（`index.json` + `packages/`）；`--append` 追加新版本且不修改已发布版本；`--key` 用 Ed25519 密钥为 index 签名 | `--out` 缺失；目录非空且无 `--append`；`--append` 目标不是合法 index；同版本同内容/不同内容冲突；签名或写入失败 |
+| `skilllocks registry info <url\|dir> [--offline] [--no-cache] [--cache-dir <dir>] [--json]` | 查看 registry 名称、版本、skill 列表；HTTP 使用 ETag 缓存，`--offline` 只读缓存 | 无法访问；index 格式/签名非法；离线且无缓存 |
+| `skilllocks mirror <url\|dir> --out <dir> [--all] [--force] [--offline] [--no-cache] [--cache-dir <dir>]` | 把 registry 镜像为可离线的本地静态目录；默认只拉最新版本，`--all` 拉全部版本 | 目标非空且无 `--force`；校验失败；离线缓存不完整 |
 
-通用选项：`--cwd <dir>` 指定项目根目录，可放在命令前或命令后。`--policy <file>` 指定策略文件（相对项目根目录或绝对路径）；不传时，如果项目根下存在 `skilllocks.policy.json` 会自动启用。`--sarif <file>` 写入的路径相对当前 shell 目录，父目录会自动创建，可与 `--json` 同时使用。
+通用选项：`--cwd <dir>` 指定项目根目录，可放在命令前或命令后。`--policy <file>` 指定策略文件（相对项目根目录或绝对路径）；不传时，如果项目根下存在 `skilllocks.policy.json` 会自动启用。`--sarif <file>` 写入的路径相对当前 shell 目录，父目录会自动创建，可与 `--json` 同时使用。registry 的 HTTP 缓存默认保存在 `<项目根>/.skilllocks/cache/`（`--cache-dir` 可覆盖），`--no-cache` 跳过读写缓存，`--offline` 只允许读已缓存内容。
 
 ## 安全升级、历史与回滚（v0.2）
 
@@ -310,6 +316,102 @@ skilllocks upgrade --check --sarif reports/upgrade.sarif
 
 在 GitHub Actions 中，最省事的方式是使用仓库自带的 composite Action 并设置 `upload-sarif: true`（需要 `security-events: write` 权限）；也可以自行调用 CLI 后用 `github/codeql-action/upload-sarif@v3` 上传。`--sarif` 只写报告，不改变 `allow`/策略；`allow` 后的 finding 不再出现在报告里。超过 1.5 MB 的文本、二进制文件与 PDF/图片仍不在扫描范围。
 
+## 静态只读 Registry 与离线镜像（v0.5）
+
+v0.5 补上了最小的发布与分发链路：**没有服务端进程，也没有账号系统**。`registry build` 把当前项目里已锁定且 `verify` 通过的 skill 写成一个静态目录，上传到 GitHub Pages、对象存储、Nginx 或内部文件服务器即可；消费者用 `registry:<name>[@<version>]` 加 `--registry <url|dir>` 安装并逐文件校验。协议只要求静态 HTTP `GET`（或本地目录），不需要动态 API。
+
+### 发布：从锁定项目生成静态目录
+
+```bash
+# 发布项目里先 init / add / test；registry 只接受已锁定且完整性校验通过的 skill
+skilllocks registry build --out ../acme-registry --name acme-skills \
+  --key ~/.skilllocks/keys/<short-id>.key
+
+# 改了 SKILL.md 的 version 并重新 add --force / test 后，追加新版本（旧版本保持不变）
+skilllocks registry build --out ../acme-registry --append \
+  --key ~/.skilllocks/keys/<short-id>.key
+
+skilllocks registry info ./acme-registry --json
+```
+
+- `--out` 必填，输出目录非空时必须加 `--append`；`--append` 要求已有合法 `index.json`，并保留其中已有版本。
+- `--key <file>` 可选：用该 Ed25519 发布者私钥给本次发布的每个 lock 条目重新生成条目级 `signature`（与 v0.3 的签名格式和载荷相同）。**不是**给整个 index 做签名。不传 `--key` 时，lock 里已有且密码学校验通过的签名原样带入，否则该条目发布为未签名。
+- 每个条目发布前都会校验安装内容与锁一致、`SKILL.md` 的 `name`/`version` 与锁一致。**同版本同内容**时：不带 `--key` 的重复 build 是幂等的 `unchanged`；带 `--key` 会重新生成签名（`signedAt` 变化，状态为 `updated`），但版本与内容不变。**同版本不同内容**直接报错，必须在 `SKILL.md` 里提升版本号再发布——已发布版本的内容不可变，`--append` 不会覆盖旧版本目录。
+- 产物布局固定为 `index.json` 与 `packages/<skill>/<version>/<relative path>`；消费者只按 `index.json` 的 `files` 列出的相对路径取文件。
+
+`index.json` 形如（`signature` 可省略）：
+
+```json
+{
+  "format": "skilllocks-registry-v1",
+  "name": "acme-skills",
+  "updatedAt": "2026-12-24T08:00:00.000Z",
+  "skills": {
+    "demo-changelog": {
+      "description": "Turn conventional commits into grouped Markdown release notes...",
+      "latest": "0.1.1",
+      "versions": {
+        "0.1.0": {
+          "version": "0.1.0",
+          "description": "…",
+          "integrity": "sha256-…",
+          "files": {
+            "SKILL.md": "sha256-…",
+            "evals/run.mjs": "sha256-…"
+          },
+          "publishedAt": "2026-12-24T08:00:00.000Z",
+          "signature": { "format": "skilllocks-signature-v1", "…": "…" }
+        }
+      }
+    }
+  }
+}
+```
+
+`latest` 由版本号按 semver 规则计算（预发布版本排在对应正式版之前；build metadata 只做确定性的字典序 tie-break），必须存在于 `versions` 中。
+
+### 消费：安装、升级与签名校验
+
+```bash
+skilllocks registry info https://skills.example.com/registry/
+skilllocks trust add ~/.skilllocks/keys/<short-id>.pub.json --label "acme-skills"   # 仅当条目带签名
+skilllocks add registry:demo-changelog@0.1.0 --registry https://skills.example.com/registry/
+skilllocks verify --require-signature     # 或项目策略 requireSignature: true
+skilllocks upgrade --check                 # registry 来源默认重新读取锁里记录的 registry
+skilllocks upgrade --check --registry https://mirror.example.com/registry/
+skilllocks upgrade --apply --yes           # 仍走 diff / 审计增量 / 快照与回滚
+```
+
+从 registry 安装的 lock 条目会把来源记录为：
+
+```json
+{
+  "type": "registry",
+  "registry": "https://skills.example.com/registry/",
+  "skill": "demo-changelog",
+  "version": "0.1.0"
+}
+```
+
+`upgrade` 默认使用锁里记录的 registry；`--registry <url|dir>` 可临时指向另一个镜像，应用后记录新的 registry。`upgrade --check` 同样展示文件级 diff 与审计增量，新增阻断项按策略判定，应用仍受 `--apply --yes` / `--accept-risk` 约束。registry 条目的内容变了就按 v0.3 规则清除旧签名，不会沿用旧发布者签名。
+
+校验顺序与边界：
+
+1. 读取 `index.json` 后、下载任何包字节之前，先校验格式、skill 名与版本键、每个相对路径（拒绝绝对路径、`..`、反斜杠与符号链接逃逸）、逐文件哈希与聚合 `integrity` 一致；条目里带的 `signature` 必须密码学有效，否则整个 index 直接失败。
+2. 下载每个文件后按 `index.json` 的逐文件 SHA-256 与聚合 `integrity` 双重校验，并检查 `SKILL.md` 的 `name`/`version` 等于 `registry:<name>@<version>`；任一不符则不产生半成品安装。
+3. **带签名的条目必须由当前项目 `skilllocks.trust.json` 信任的 key 签发**，否则 `add` / `upgrade` 直接拒绝（先 `skilllocks trust add` 核对公钥指纹）。未签名条目默认允许安装以保持向后兼容，门禁请用 `verify --require-signature`、`test --require-signature` 或策略 `requireSignature: true`（该策略也约束 `upgrade` 候选）；`add` 本身不接受 `--require-signature`。
+4. registry 的 `name`、`latest`、`updatedAt` 只是索引字段，不构成身份认证；**只有你信任的发布者签名 + 核对过的公钥**才提供发布者级别的保证。未签名 registry 与 unsigned git 来源的安全级别相同：锁定哈希只保证"首次拿到的内容"在之后未被改动，不证明第一次拿到的是谁发布的。
+
+### HTTP 缓存与离线 mirror
+
+- HTTP（`http://` / `https://`）使用条件请求 `If-None-Match` / `ETag`，304 时复用缓存。缓存默认在 `<项目根>/.skilllocks/cache/`：`index.json` 的元数据与按内容哈希寻址的包 blob；`--cache-dir <dir>` 或环境变量 `SKILLLOCKS_CACHE_DIR` 可覆盖，`--no-cache` 跳过读写，`--offline` 只读缓存、绝不发起网络请求。本地目录与 `file://` 始终直接读源，不使用 HTTP 缓存。
+- `skilllocks mirror <url|dir> --out <dir>` 把 registry 复制成一份完整的本地静态目录：默认只拉每个 skill 的 `latest` 版本（`--all` 拉全部版本），逐文件按源 index 校验，最后原子替换目标并写出重算过 `latest` 的 `index.json`；签名随条目保留，origin 不会写入索引。目标非空需 `--force`。
+- 离线/隔离环境：可在有网机器上 `mirror`，把目录带进内网后用 `--registry <本地目录>` 安装；也可以在缓存已热的情况下用 `--offline` 直接读 `.skilllocks/cache`。冷缓存下的 `--offline` 会明确报错，不会悄悄联网或回退到未验证内容。
+
+### 与「无需竞品」相关的诚实边界
+
+registry 只是静态索引协议：没有发布服务端、上传鉴权、ACL、搜索、统计、撤回/弃用标记、撤销列表、透明日志或联邦发现；不防 index 回滚到旧 `latest`（但版本与内容哈希仍按锁校验，升级需人工确认），也不承诺 TUF 级防篡改。生产分发请把它放在可信 HTTPS 静态托管上，配合签名、trust store 与项目策略使用。
+
 ## 接受一条审计发现：allow（v0.2）
 
 ```bash
@@ -358,6 +460,7 @@ skilllocks audit my-skill --strict
 - `files`：按路径排序的逐文件 SHA-256，路径统一为 POSIX 风格。
 - `integrity`：把 `路径\0哈希` 按路径排序、用 `\n` 连接后做 SHA-256，得到整个 skill 的聚合指纹。
 - `source.type = "git"` 时记录 `url`、仓库内 `path`、`ref`（未指定为 `null`）与 `commit`；`local` 时记录相对项目根（或绝对）路径。
+- `source.type = "registry"` 时记录 `registry`（静态目录或 URL 基址）、`skill` 与 `version`；升级时默认重新读取这个 registry，也可用 `--registry` 指向镜像。
 - 基础条目不含时间戳，重复 `add --force` 同一来源会得到相同的基础内容；`auditAllow` 由人工 `allow` 追加，`signature` 由 `sign` 追加。`auditAllow` 包含 `rule`、`file`、`line`、`snippetHash`、`reason`、`skillIntegrity`：
 
 ```json
@@ -422,7 +525,7 @@ skill 可以在 `evals/run.mjs`、`evals/run.js` 或 `evals/run.cjs` 提供自�
 
 - `audit` 是正则启发式，**不是**防提示词注入的沙箱，也不承诺拦截所有恶意 skill。
 - `audit` 插件是任意 JavaScript，在 CLI 进程内以当前用户权限执行；策略文件与插件必须是团队审查并信任的本地内容，不能视为不可信 skill 的隔离边界。
-- 发布者签名需要你自己建立信任根：任意公钥生成的签名都可能是密码学有效的，只有 `skilllocks.trust.json` 中显式信任的 `keyId` 才通过；`trust add` 不校验外部身份，没有撤销列表、透明日志、密钥轮换或 registry。默认 `verify` 仍允许未签名 skill，需要门禁时请加 `--require-signature`。私钥是未加密 PEM，需要自行保护。
+- 发布者签名需要你自己建立信任根：任意公钥生成的签名都可能是密码学有效的，只有 `skilllocks.trust.json` 中显式信任的 `keyId` 才通过；`trust add` 不校验外部身份，没有撤销列表、透明日志或密钥轮换。默认 `verify` 仍允许未签名 skill，需要门禁时请加 `--require-signature`。私钥是未加密 PEM，需要自行保护。
 - git 来源锁定解析到的 commit，但不验证 GitHub 作者身份；需要发布者身份保证时使用 Ed25519 签名并将公钥指纹通过独立渠道核对。
 - `local` 来源锁定的是构建机路径，跨机器复现需改用 git 来源或自行同步目录。
 - 不解析 PDF/图片/二进制中的隐藏指令；超过 1.5 MB 的文本不扫描。
@@ -431,20 +534,21 @@ skill 可以在 `evals/run.mjs`、`evals/run.js` 或 `evals/run.cjs` 提供自�
 - 历史快照只在本地 `.skilllocks/history`，不随仓库同步；干净 CI checkout 无法回滚本地历史，除非持久化该目录。`rollback` 保护的是本地已有快照，不能恢复已被删掉的历史。
 - 锁文件、审计规则与 `allow` 都是可见的本地机制；能同时改写仓库与锁文件的攻击者不受它们约束。
 - `SARIF` 只是把本次检查结果转换为标准格式；`executionSuccessful`/`ok` 只反映策略门禁结果，不代表内容安全。上传 code scanning 会产生仓库可见的告警，需自行确认权限与可见性。
-- 当前只支持单命令串行升级；不做并发锁、远程 registry 升级或自动跟随上游。
+- registry 是静态只读索引：没有服务端鉴权、ACL、搜索、撤回/弃用标记、镜像联邦或透明日志；`registry build --key` 给每个发布条目签名，**不是**给 index 整体签名。未签名条目默认允许安装，门禁靠 `--require-signature` 或策略；未签名 registry 不证明发布者身份。`latest`/`updatedAt` 不防索引回滚；离线缓存与 mirror 只保证内容与 index 中的哈希一致，index 本身仍需通过 HTTPS/签名/人工审查建立信任。静态目录上传、CDN 与证书配置由使用者负责。
+- 当前只支持单命令串行升级；不做并发锁、后台自动跟随上游或 webhook 自动发布；`upgrade --check` 读取的 registry 索引若被回滚，不会自动告警。
 
 ## 路线图
 
 - **v0.2（已完成）**：安全更新链路：`upgrade --check/--apply`（重新解析锁定来源到临时目录、文件级 diff、审计增量、显式确认）、版本历史与 `rollback`；per-skill `allow`，用来显式接受 `claude-api` 这类官方安装命令的高危命中。
 - **v0.3（已完成）**：Ed25519 发布者签名与项目级信任根：`keygen` / `sign` / `trust` / `--require-signature`，签名覆盖名称、版本、逐文件哈希与 `integrity`；升级仅在载荷不变时保留签名，内容变化时清除并提示重签，回滚恢复历史签名。
 - **v0.4（已完成）**：可提交的团队策略文件（`skilllocks.policy.json` / `--policy`、`policy` 命令）、审计规则插件、SARIF 2.1.0 输出（verify/audit/test/upgrade）、composite Action 新输入（`policy`、`upgrade-check`、`sarif-file`、`upload-sarif`）；GitHub Marketplace 正式上架需在网页端完成，不由代码自动提交。
-- **v0.5**：轻量 registry 协议与只读索引；CI 缓存与离线 mirror。
-- **探索**：LLM-as-judge 评测适配层；把锁定后的 skill 自动同步为 Claude Code / Codex / Cursor / DSH 等客户端的可发现目录。
+- **v0.5（已完成）**：静态只读 registry（`index.json` + `packages/`，版本不可变、`--append` 追加）、`registry build/info`、`registry:<skill>[@version]` 来源的 `add` 与 `upgrade`（含 `--registry` 覆盖）、HTTP ETag 缓存与 `--offline`/`--cache-dir`/`--no-cache`、`mirror` 离线镜像（默认最新版、`--all` 全量）；签名条目强制受信任公钥。
+- **探索**：registry 的索引回滚保护/透明日志与撤回机制；多 registry 联邦与客户端自动发现；LLM-as-judge 评测适配层；把锁定后的 skill 自动同步为 Claude Code / Codex / Cursor / DSH 等客户端的可发现目录。
 
 ## 开发
 
 ```bash
-npm test                                   # 20 个端到端用例（本地 git clone 传输不可用时 1 个用例自动跳过）
+npm test                                   # 23 个端到端用例（受限环境无法本地 git clone 时相关用例自动跳过）
 npm run lint
 node bin/skilllocks.js --help
 ```
@@ -460,6 +564,7 @@ src/lib/diff.js           文件树比较、二进制/大小保护与 unified hu
 src/lib/verify.js         完整性校验
 src/lib/sign.js           Ed25519 签名、信任存储与签名验证
 src/lib/sarif.js          SARIF 2.1.0 结果构建与写出
+src/lib/registry.js       静态只读 registry 协议、HTTP 缓存、离线镜像与发布条目校验
 src/lib/skill.js          来源解析、隔离克隆、校验、复制、锁条目构建
 src/lib/history.js        本地快照历史、原子替换与回滚
 src/lib/upgrade.js        来源重解析、diff、审计增量与阻断判定
@@ -479,6 +584,7 @@ docs/                     PRD、真实样本审计报告、发布清单、发布
 - 安全策略：[SECURITY.md](SECURITY.md)
 - 变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 发布清单：[docs/RELEASE.md](docs/RELEASE.md)
+- v0.5.0 发布说明：[docs/RELEASE-NOTES-v0.5.0.md](docs/RELEASE-NOTES-v0.5.0.md)
 - v0.4.0 发布说明：[docs/RELEASE-NOTES-v0.4.0.md](docs/RELEASE-NOTES-v0.4.0.md)
 - v0.3.0 发布说明：[docs/RELEASE-NOTES-v0.3.0.md](docs/RELEASE-NOTES-v0.3.0.md)
 - v0.2.0 发布说明：[docs/RELEASE-NOTES-v0.2.0.md](docs/RELEASE-NOTES-v0.2.0.md)

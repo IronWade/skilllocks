@@ -2,6 +2,43 @@
 
 本项目的显著变更记录在此。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.5.0] - 2026-12-24
+
+静态只读 registry 与离线镜像：不新增服务端，把锁定的 skill 发布为可放在任意静态托管上的索引与包，并让消费者按版本安装、升级、校验和离线镜像。
+
+### Added
+
+- 轻量静态 registry 协议 `skilllocks-registry-v1`：`index.json`（`format`、`name`、`updatedAt`、`skills.<name>.{description,latest,versions}`；每个版本含 `version`、`description`、`integrity`、`files`、`publishedAt`、可选 `signature`）与 `packages/<skill>/<version>/<relative path>` 布局；无服务端 API，任意静态 HTTP 托管或本地目录即可。
+- `skilllocks registry build [project-dir] --out <dir> [--name <name>] [--append] [--key <file>] [--json]`：把发布项目里已锁定、`verify` 通过且 `SKILL.md` 的 name/version 与锁一致的 skill 构建为 registry。非空输出目录需 `--append`；版本不可变（同版本同内容幂等，同版本不同内容报错要求提升版本号）；`--key` 用 Ed25519 私钥为每个发布条目生成条目级签名（不修改 lock 文件）；不带 `--key` 时带入锁里已有且密码学有效的签名，否则未签名。
+- `skilllocks registry info <url|dir> [--offline] [--no-cache] [--cache-dir <dir>] [--json]`：读取并校验 registry，输出名称、更新时间、skill 列表、各版本与 `latest`。
+- `skilllocks add registry:<skill>[@<version>] --registry <url|dir> [--offline] [--no-cache] [--cache-dir <dir>]`：从 registry 取指定版本（缺省 `latest`）到临时目录，校验每个文件哈希、聚合 `integrity`、`SKILL.md` 的 name/version 与 `index.json` 一致后才替换；`--path`/`--ref`/重命名（`--name`）被拒绝；lock 的 `source` 记录 `{type:"registry", registry, skill, version}`。
+- `skilllocks upgrade`（`--check`/`--apply`）支持 `type:"registry"` 来源：默认重新解析锁里记录的 registry，`--registry <url|dir>` 可改用镜像/另一基址，沿用既有文件级 diff、审计增量、策略阻断、签名规则、快照与 rollback；`--offline`/`--no-cache`/`--cache-dir` 可用。
+- `skilllocks mirror <url|dir> --out <dir> [--all] [--force] [--offline] [--no-cache] [--cache-dir <dir>] [--json]`：把 registry 复制为本地静态目录；默认只镜像每个 skill 的 `latest` 版本，`--all` 镜像全部版本；逐文件校验，重算各 skill `latest`，保留条目签名，原子替换目标目录；非空目标需 `--force`。
+- HTTP（`http://`/`https://`）条件请求与缓存：`If-None-Match`/`ETag` → 304 复用缓存；默认缓存 `<项目根>/.skilllocks/cache/`（index 元数据 + 内容寻址包 blob），可用 `--cache-dir` 或 `SKILLLOCKS_CACHE_DIR` 覆盖；`--no-cache` 跳过缓存读写；`--offline` 只读缓存/本地目录且绝不发起请求；冷缓存离线时报明确错误。
+- 条目级签名校验：带签名的 registry 条目在下载包字节前先验证密码学有效；安装/升级时必须由当前项目 `skilllocks.trust.json` 中的受信任公钥签发，未受信任的签名直接拒绝且不产生半成品。未签名条目默认允许；`verify --require-signature`、`test --require-signature` 与策略 `requireSignature: true` 可用于门禁（策略也作用于 `upgrade` 候选）。
+- 测试新增 3 个端到端用例（共 23 个，本机 23 通过）：静态 registry build/info/add/upgrade/版本不可变；签名 registry 强制信任、篡改 index/签名/路径拒绝且不写出逃逸目标；本地 HTTP 静态服务的 ETag/304 缓存、断网后 offline add/info/mirror 与冷缓存失败。
+
+### Changed
+
+- `package.json` 版本升至 `0.5.0`；description/keywords 增加 registry、static-hosting、offline、mirror；lint 增加 `src/lib/registry.js`。
+- CLI 帮助、README 新增 v0.5 章节，`upgrade` 命令可传 `--registry`/`--offline`/`--no-cache`/`--cache-dir`；`add` 可安装 `registry:` 来源。
+- `skills.lock.json` 的 `lockfileVersion` 仍为 `1`；新增 `source.type: "registry"` 条目，旧 git/local 来源与旧锁文件无需迁移。
+- 版本比较增加确定性 tie-break（semver 相等的 build metadata 按版本字符串排序），保证 `latest` 不受 JSON 键顺序影响。
+
+### Fixed
+
+- 构建索引与读取既有版本时使用 `Object.hasOwn` 访问 `skills[name]` 与 `versions[version]`，避免名为 `constructor` 等的合法 skill/版本名命中对象原型属性。
+- `registry build` 对条目签名先做密码学验证再带入；已发布版本异常/缺失目录/内容哈希不符时拒绝继续追加，并清理本次新建目录。
+- 并发/半成品防护：包目录先写临时目录再 rename；镜像写临时目录后原子替换；registry 下载到临时目录，校验失败清理。
+
+### Security and limitations
+
+- registry 是静态只读索引：无服务端鉴权、上传 API、ACL、搜索、统计、撤回/弃用标记、撤销列表、透明日志或镜像联邦；静态目录上传与 HTTPS/CDN 配置由使用者负责。
+- `--key` 签的是每个发布条目的 `name/version/integrity/files`，不是整个 `index.json`；`name`、`latest`、`updatedAt` 不受签名保护，因此不能防索引回滚或 `latest` 被回退；需要通过锁版本、人工审查与可信托管建立额外保证。
+- 未签名 registry 不证明发布者身份，默认允许安装（需门禁时用 `--require-signature`/策略）；`add` 不强制签名；`trust add` 不验证外部身份，仍需独立渠道核对公钥指纹。
+- 缓存与 mirror 只保证内容与 index 中的哈希/签名一致；index 本身需来自可信 HTTPS/签名/人工审查。没有证书 pinning、OCSP 或缓存过期策略；`--offline` 在缓存已热时可用，冷缓存不会回退联网。
+- 仍不做并发锁、后台自动跟随上游、webhook 自动发布或多 registry 联邦；`upgrade` 仍需显式 `--apply --yes`，`--accept-risk` 仅当次有效。
+
 ## [0.4.0] - 2026-12-24
 
 团队策略、审计插件与 SARIF：把"哪些问题必须拦截"从 CLI 参数变成可提交、可评审的项目配置，并把结果送进 GitHub code scanning。
